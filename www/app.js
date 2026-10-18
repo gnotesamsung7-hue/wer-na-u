@@ -14,10 +14,17 @@ const BG = plugin("BackgroundGeolocation");
 const Notify = plugin("LocalNotifications");
 const Device = plugin("Device");
 const Haptics = plugin("Haptics");
+const Prefs = plugin("Preferences");
 
 /* ---------- Settings ---------- */
-const WRITE_EVERY_MS = 10_000;        // at most one location write per 10s while moving
-const HEARTBEAT_MS = 5 * 60_000;      // refresh "last updated" every 5 min while still
+// Two power modes. The native plugin is patched (scripts/patch-plugin.js) so that a
+// distanceFilter of 100 m or more switches the phone to low-power Wi-Fi/cell location.
+const MODES = {
+  normal: { distanceFilter: 30,  moveEvery: 20_000, stillMove: 50,  heartbeat: 10 * 60_000 },
+  saver:  { distanceFilter: 100, moveEvery: 60_000, stillMove: 150, heartbeat: 20 * 60_000 },
+};
+const LOW_BATTERY = 0.20;
+const BATTERY_CHECK_MS = 5 * 60_000;
 const STALE_MS = 15 * 60_000;         // grey out pins older than this
 const SOS_WINDOW_MS = 60 * 60_000;    // SOS alerts older than 1 hour are ignored
 const SOS_HOLD_MS = 3000;
@@ -28,9 +35,11 @@ const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const S = {
   uid: null, profile: null, cid: null,
   circle: null, locations: {}, sos: {},
-  watcherId: null, webWatchId: null, lastFix: null, lastWrite: 0, heartbeat: null,
+  watcherId: null, webWatchId: null, lastFix: null, lastWrite: 0, lastSent: null, heartbeat: null,
+  mode: "normal", watcherMode: null, battery: null, charging: false, batteryAt: 0,
+  online: true, pendingFix: null, visible: document.visibilityState !== "hidden",
   map: null, markers: {}, fitted: false,
-  listeners: [],
+  listeners: [], sosListener: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -199,17 +208,57 @@ function enterApp() {
 function initMap() {
   if (S.map) return;
   S.map = L.map("map", { zoomControl: false, attributionControl: true }).setView([14.5995, 120.9842], 12);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
+  S.tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", tileOptions()).addTo(S.map);
+}
+function dataSaver() {
+  const c = navigator.connection;
+  return store.get("data") === "on" || !!(c && (c.saveData || /2g|3g/.test(c.effectiveType || "")));
+}
+function tileOptions() {
+  const lite = dataSaver();
+  return {
+    maxZoom: lite ? 16 : 19,
+    updateWhenIdle: true,          // only load tiles after you stop panning
+    updateWhenZooming: false,
+    keepBuffer: lite ? 0 : 1,      // fewer off-screen tiles
     attribution: "&copy; OpenStreetMap contributors",
-  }).addTo(S.map);
+  };
+}
+function applyDataSaver() {
+  if (!S.map) return;
+  S.tiles.remove();
+  S.tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", tileOptions()).addTo(S.map);
+  S.map.setMaxZoom(dataSaver() ? 16 : 19);
+}
+function flyTo(pos, zoom) {
+  if (dataSaver()) S.map.setView(pos, Math.min(zoom, 16));
+  else S.map.flyTo(pos, zoom, { duration: 0.8 });
 }
 
 function listen() {
+  listenSos();
+  listenLive();
+  onValue(ref(db, ".info/connected"), (snap) => {
+    S.online = snap.val() === true;
+    $("net-banner").hidden = S.online;
+    if (S.online) document.querySelectorAll("#sos-banners .keep").forEach((n) => n.remove());
+    if (S.online && S.pendingFix) { const f = S.pendingFix; S.pendingFix = null; writeLocation(f); }
+  });
+}
+
+// SOS stays connected even in the background so alerts still come in.
+function listenSos() {
+  if (S.sosListener) off(S.sosListener);
+  const sosQuery = query(ref(db, `sos/${S.cid}`), orderByChild("ts"), startAt(Date.now() - SOS_WINDOW_MS));
+  onValue(sosQuery, (snap) => { S.sos = snap.val() || {}; renderSos(); render(); }, (e) => console.error(e));
+  S.sosListener = sosQuery;
+}
+
+// Live family positions only stream while the app is on screen, which saves data and battery.
+function listenLive() {
   stopListening();
   const circleRef = ref(db, `circles/${S.cid}`);
   const locRef = ref(db, `locations/${S.cid}`);
-  const sosQuery = query(ref(db, `sos/${S.cid}`), orderByChild("ts"), startAt(Date.now() - SOS_WINDOW_MS));
 
   onValue(circleRef, (snap) => {
     S.circle = snap.val();
@@ -219,16 +268,25 @@ function listen() {
     render();
   }, (e) => console.error(e));
   onValue(locRef, (snap) => { S.locations = snap.val() || {}; render(); }, (e) => console.error(e));
-  onValue(sosQuery, (snap) => { S.sos = snap.val() || {}; renderSos(); render(); }, (e) => console.error(e));
-
-  S.listeners = [circleRef, locRef, sosQuery];
+  S.listeners = [circleRef, locRef];
 }
 function stopListening() {
   for (const r of S.listeners) off(r);
   S.listeners = [];
 }
 
-setInterval(() => { if (S.circle) render(); }, 30_000);
+setInterval(() => { if (S.circle && S.visible) render(); }, 30_000);
+
+document.addEventListener("visibilitychange", () => {
+  S.visible = document.visibilityState !== "hidden";
+  if (!S.cid) return;
+  if (S.visible) {
+    listenLive();
+    applyPowerMode(); // switch tracking mode only while on screen (Android blocks it in the background)
+  } else {
+    stopListening();
+  }
+});
 
 /* ---------- Rendering ---------- */
 function activeSosFor(uid) {
@@ -269,7 +327,7 @@ function render() {
         <span class="member-meta">${batt !== null ? `<span class="${batt <= 15 && !loc.charging ? "low" : ""}">${batt}%${loc.charging ? " charging" : ""}</span><br>` : ""}${loc ? ago(loc.ts) : ""}</span>
       </button>`;
     li.querySelector("button").addEventListener("click", () => {
-      if (loc && loc.lat) S.map.flyTo([loc.lat, loc.lng], 16, { duration: 0.8 });
+      if (loc && loc.lat) flyTo([loc.lat, loc.lng], 16);
       else toast(`${m.name} hasn't shared a location yet.`);
     });
     list.appendChild(li);
@@ -312,27 +370,78 @@ function fitAll(pts) {
 $("btn-recenter").addEventListener("click", () => fitAll());
 
 /* ---------- Location sharing ---------- */
+function wantedMode() {
+  if (store.get("saver") === "on") return "saver";
+  if (S.battery !== null && S.battery <= LOW_BATTERY && !S.charging) return "saver";
+  return "normal";
+}
+
+async function refreshBattery(force = false) {
+  if (!force && Date.now() - S.batteryAt < BATTERY_CHECK_MS) return;
+  S.batteryAt = Date.now();
+  try {
+    if (Device) { const b = await Device.getBatteryInfo(); S.battery = b.batteryLevel ?? null; S.charging = !!b.isCharging; }
+    else if (navigator.getBattery) { const b = await navigator.getBattery(); S.battery = b.level; S.charging = b.charging; }
+  } catch {}
+}
+
+// On the phone, the native engine (native/WnuEngine.java) does the tracking and uploading,
+// even when the app is closed. The app just hands it what it needs.
+async function writeNativeConfig(sharing) {
+  if (!Prefs || !S.cid || !auth.currentUser) return;
+  const cfg = {
+    db: firebaseConfig.databaseURL.replace(/\/$/, ""),
+    path: `locations/${S.cid}/${S.uid}`,
+    apiKey: firebaseConfig.apiKey,
+    refreshToken: auth.currentUser.refreshToken,
+    sharing,
+    saver: store.get("saver") === "on",
+  };
+  try { await Prefs.set({ key: "wnu_cfg", value: JSON.stringify(cfg) }); } catch (e) { console.warn(e); }
+}
+
+async function applyPowerMode() {
+  await refreshBattery(true);
+  S.mode = wantedMode();
+  renderPower();
+  const sharing = S.watcherId || S.webWatchId !== null;
+  if (BG) { if (sharing) writeNativeConfig(true); return; } // native engine switches modes by itself
+  if (sharing && S.watcherMode !== S.mode && S.visible) {
+    await stopWatcher();
+    await startSharing();
+  }
+}
+
 async function startSharing() {
   if (S.watcherId || S.webWatchId !== null) return;
+  await refreshBattery(true);
+  S.mode = wantedMode();
   try {
     if (BG) {
+      await writeNativeConfig(true);
       S.watcherId = await BG.addWatcher({
         backgroundTitle: "Wer na U? is sharing your location",
-        backgroundMessage: "Your family can see where you are. Tap to open.",
+        backgroundMessage: "Uses GPS only while you're moving. Tap to open.",
         requestPermissions: true,
         stale: false,
-        distanceFilter: 20,
+        distanceFilter: 0,
       }, onFix);
+      S.watcherMode = S.mode;
     } else if (navigator.geolocation) {
       S.webWatchId = navigator.geolocation.watchPosition(
         (p) => onFix({ latitude: p.coords.latitude, longitude: p.coords.longitude, accuracy: p.coords.accuracy, speed: p.coords.speed }),
         (e) => onFix(null, { code: e.code === 1 ? "NOT_AUTHORIZED" : "ERROR", message: e.message }),
-        { enableHighAccuracy: true, maximumAge: 10_000 }
+        { enableHighAccuracy: S.mode !== "saver", maximumAge: 30_000 }
       );
+      S.watcherMode = S.mode;
     }
     store.set("sharing", "on");
     clearInterval(S.heartbeat);
-    S.heartbeat = setInterval(() => S.lastFix && writeLocation(S.lastFix, true), HEARTBEAT_MS);
+    S.heartbeat = setInterval(async () => {
+      await refreshBattery();
+      if (wantedMode() !== S.mode) { S.mode = wantedMode(); renderPower(); if (S.visible) applyPowerMode(); }
+      if (!BG && S.lastFix && Date.now() - S.lastWrite >= MODES[S.mode].heartbeat) writeLocation(S.lastFix, true);
+    }, 60_000);
   } catch (e) {
     console.error(e);
     toast("Couldn't start location sharing.");
@@ -340,10 +449,15 @@ async function startSharing() {
   renderSharing();
 }
 
-async function stopSharing() {
+async function stopWatcher() {
   if (S.watcherId && BG) { try { await BG.removeWatcher({ id: S.watcherId }); } catch {} }
   if (S.webWatchId !== null) navigator.geolocation.clearWatch(S.webWatchId);
-  S.watcherId = null; S.webWatchId = null;
+  S.watcherId = null; S.webWatchId = null; S.watcherMode = null;
+}
+
+async function stopSharing() {
+  await writeNativeConfig(false);
+  await stopWatcher();
   clearInterval(S.heartbeat);
   store.set("sharing", "off");
   if (S.cid) { try { await update(ref(db, `locations/${S.cid}/${S.uid}`), { sharing: false, ts: serverTimestamp() }); } catch {} }
@@ -361,22 +475,39 @@ function onFix(location, error) {
   }
   if (!location) return;
   S.lastFix = location;
-  if (Date.now() - S.lastWrite >= WRITE_EVERY_MS) writeLocation(location);
+  if (BG) return; // the native engine already sent it
+  // Only send when it matters: regularly while moving, or after a real change of place.
+  const m = MODES[S.mode];
+  const since = Date.now() - S.lastWrite;
+  const moving = (location.speed || 0) > 2.5;
+  const moved = S.lastSent ? distance(S.lastSent, location) : Infinity;
+  if (moved === Infinity
+      || (moving && since >= m.moveEvery)
+      || (!moving && moved >= m.stillMove && since >= 15_000)
+      || since >= m.heartbeat) {
+    writeLocation(location);
+  }
+}
+
+function distance(a, b) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (b.latitude - a.latitude) * rad, dLng = (b.longitude - a.longitude) * rad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
 }
 
 async function writeLocation(loc, heartbeat = false) {
   if (!S.cid) return;
   S.lastWrite = Date.now();
-  let battery = null, charging = false;
-  try {
-    if (Device) { const b = await Device.getBatteryInfo(); battery = b.batteryLevel ?? null; charging = !!b.isCharging; }
-    else if (navigator.getBattery) { const b = await navigator.getBattery(); battery = b.level; charging = b.charging; }
-  } catch {}
+  if (!S.online) { S.pendingFix = loc; return; } // keep only the newest fix while offline
+  S.lastSent = loc;
+  await refreshBattery();
+  const battery = S.battery, charging = S.charging;
   const data = {
     lat: loc.latitude, lng: loc.longitude,
     acc: Math.round(loc.accuracy || 0),
     speed: heartbeat ? 0 : (loc.speed || 0),
-    sharing: true, ts: serverTimestamp(),
+    sharing: true, saver: S.mode === "saver", ts: serverTimestamp(),
   };
   if (battery !== null) { data.battery = battery; data.charging = charging; }
   try { await set(ref(db, `locations/${S.cid}/${S.uid}`), data); } catch (e) { console.error(e); }
@@ -386,7 +517,20 @@ function renderSharing() {
   const on = store.get("sharing") === "on";
   $("sharing-off").hidden = on;
   $("tg-sharing").checked = on;
+  renderPower();
 }
+function renderPower() {
+  $("tg-saver").checked = store.get("saver") === "on";
+  $("tg-data").checked = store.get("data") === "on";
+  $("in-sms").value = store.get("sms") || "";
+  const auto = store.get("saver") !== "on" && S.mode === "saver";
+  $("power-note").textContent = auto
+    ? "On now because your battery is low. Updates every few minutes."
+    : store.get("saver") === "on" ? "No GPS. Uses Wi-Fi and cell towers, updating every 1 to 5 minutes." : "Turns on by itself below 20% battery.";
+}
+$("tg-saver").addEventListener("change", (e) => { store.set("saver", e.target.checked ? "on" : "off"); applyPowerMode(); });
+$("tg-data").addEventListener("change", (e) => { store.set("data", e.target.checked ? "on" : "off"); applyDataSaver(); });
+$("in-sms").addEventListener("change", (e) => store.set("sms", e.target.value.replace(/[^\d+]/g, "")));
 $("btn-resume").addEventListener("click", () => startSharing());
 $("tg-sharing").addEventListener("change", (e) => (e.target.checked ? startSharing() : stopSharing()));
 
@@ -416,15 +560,28 @@ async function fireSos() {
   const fix = S.lastFix;
   const data = { uid: S.uid, name: S.profile.name, active: true, ts: serverTimestamp() };
   if (fix) { data.lat = fix.latitude; data.lng = fix.longitude; }
-  try {
-    await push(ref(db, `sos/${S.cid}`), data);
-    if (fix) writeLocation(fix);
-    toast("SOS sent to your family");
-    if (store.get("sharing") !== "on") startSharing();
-  } catch (e) {
-    console.error(e);
-    toast("SOS didn't send. Check your internet, or call for help directly.");
-  }
+  // Firebase keeps this in a queue and sends it the moment signal comes back.
+  const sent = push(ref(db, `sos/${S.cid}`), data);
+  if (fix) writeLocation(fix);
+  if (store.get("sharing") !== "on") startSharing();
+  if (!S.online) { showOfflineSos(fix); return; }
+  try { await sent; toast("SOS sent to your family"); }
+  catch (e) { console.error(e); showOfflineSos(fix); }
+}
+
+function showOfflineSos(fix) {
+  const box = $("sos-banners");
+  const num = store.get("sms");
+  const where = fix ? ` My location: https://maps.google.com/?q=${fix.latitude.toFixed(6)},${fix.longitude.toFixed(6)}` : "";
+  const body = encodeURIComponent(`SOS from ${S.profile.name} (Wer na U?). I need help.${where}`);
+  const div = document.createElement("div");
+  box.querySelectorAll(".keep").forEach((n) => n.remove());
+  div.className = "banner keep";
+  div.innerHTML = `<div class="banner-text"><strong>No internet yet</strong><span>Your SOS will send when signal returns.</span></div>`
+    + (num ? `<a class="btn-sms" href="sms:${esc(num)}?body=${body}">Send by text</a>` : `<button>Add number</button>`);
+  const b = div.querySelector("button");
+  if (b) b.addEventListener("click", () => { $("dlg-settings").showModal(); $("in-sms").focus(); });
+  box.prepend(div);
 }
 
 async function cancelSos(sid) {
@@ -434,7 +591,7 @@ async function cancelSos(sid) {
 
 function renderSos() {
   const box = $("sos-banners");
-  box.innerHTML = "";
+  box.querySelectorAll(".banner:not(.keep)").forEach((n) => n.remove());
   const notified = new Set(JSON.parse(store.get("notified") || "[]"));
   const active = Object.entries(S.sos).filter(([, s]) => s.active && Date.now() - (s.ts || 0) < SOS_WINDOW_MS);
 
@@ -449,7 +606,7 @@ function renderSos() {
       if (mine) return cancelSos(sid);
       const loc = S.locations[s.uid];
       const pos = loc && loc.lat ? [loc.lat, loc.lng] : s.lat ? [s.lat, s.lng] : null;
-      if (pos) S.map.flyTo(pos, 17, { duration: 0.8 });
+      if (pos) flyTo(pos, 17);
       else toast(`No location from ${s.name} yet.`);
     });
     box.appendChild(div);

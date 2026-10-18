@@ -75,6 +75,7 @@
     </div>
   </header>
 
+  <div id="net-banner" class="net" role="status" hidden>No signal. Your updates will send when you're back online.</div>
   <div id="sos-banners" aria-live="assertive"></div>
 
   <div class="sos-wrap">
@@ -113,6 +114,19 @@
       <span>Share my location</span>
       <input type="checkbox" id="tg-sharing" role="switch">
     </label>
+    <label class="toggle-row">
+      <span>Battery saver<small id="power-note" class="muted">Turns on by itself below 20% battery.</small></span>
+      <input type="checkbox" id="tg-saver" role="switch">
+    </label>
+    <label class="toggle-row">
+      <span>Use less mobile data<small class="muted">Loads fewer map details on 4G.</small></span>
+      <input type="checkbox" id="tg-data" role="switch">
+    </label>
+    <div class="field">
+      <label for="in-sms">Emergency text number</label>
+      <input id="in-sms" type="tel" inputmode="tel" placeholder="e.g. 0917 123 4567">
+      <small class="muted">If there's no internet when you press SOS, you can text this number your location instead.</small>
+    </div>
     <button type="button" id="btn-leave" class="btn-danger-text">Leave this family circle</button>
     <button class="btn-dark" value="close">Done</button>
   </form>

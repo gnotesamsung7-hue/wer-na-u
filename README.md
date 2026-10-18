@@ -29,7 +29,9 @@ The web API key is meant to be public; the database rules are what keep each fam
 - Background sharing with a persistent notification; pause anytime
 - SOS: hold the red button 3 seconds; everyone with the app running gets an alert and a notification
 - Invite codes and leaving a circle
-- Battery saver: GPS checks every 15 s instead of every second; below 20% battery (or when switched on) it uses Wi-Fi/cell location every minute
+- Runs in the background, even after the app is swiped away (native engine in `native/WnuEngine.java`, patched into the location plugin at build time)
+- Smart power: GPS every 15 s only while moving; after 5 minutes still it switches GPS off and uses Wi-Fi/cell location every 2 minutes
+- Battery saver (below 20% battery, or switched on): no GPS at all, Wi-Fi/cell location every 1 to 5 minutes
 - Low data use: live family updates only stream while the app is open, location is sent only after real movement, and "Use less mobile data" loads fewer map tiles
 - Weak signal: shows a "No signal" banner, queues your newest location and any SOS until signal returns, and can text your SOS location to an emergency number
 

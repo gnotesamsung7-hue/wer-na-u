@@ -193,6 +193,17 @@ button:focus-visible, input:focus-visible { outline: 3px solid #1F5FA8; outline-
 .invite strong { font: 800 34px var(--display); letter-spacing: .18em; }
 .invite p { margin: 4px 0 0; }
 .toggle-row { display: flex; align-items: center; justify-content: space-between; min-height: 48px; font-weight: 600; }
+.toggle-row > span { display: flex; flex-direction: column; gap: 2px; }
+.toggle-row small, .field small { font-weight: 400; font-size: 13px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font-weight: 600; }
+.field input { height: 48px; border-radius: 12px; border: 2px solid var(--line); padding: 0 14px; font: 500 16px var(--body); color: var(--ink); }
+.net {
+  position: absolute; z-index: 600; left: 12px; right: 12px; top: calc(var(--safe-top) + 66px);
+  padding: 10px 14px; border-radius: 14px; background: var(--ink); color: var(--white); font-size: 14px; font-weight: 600;
+}
+.net:not([hidden]) ~ #sos-banners { top: calc(var(--safe-top) + 116px); }
+.banner a.btn-sms { min-height: 44px; border-radius: 22px; background: var(--white); color: var(--ink); font-weight: 700; padding: 0 14px; display: flex; align-items: center; text-decoration: none; }
 .toggle-row input { width: 22px; height: 22px; accent-color: var(--safe); }
 
 #toast {
