@@ -24,7 +24,28 @@ The web API key is meant to be public; the database rules are what keep each fam
 3. Tap **Turn on location sharing**, allow location ("While using the app" is enough) and notifications.
 4. Recommended: Settings > Apps > Wer na U? > Battery > **Unrestricted**, so the phone doesn't stop sharing in the background.
 
+## 4. Push notifications (alerts even when the app is fully closed)
+Needs the Firebase **Blaze** (pay-as-you-go) plan because it uses Cloud Functions. At family scale it stays inside the free allowance; set a small budget alert to be safe.
+
+1. Firebase console > Upgrade to Blaze. Then Settings > Usage and billing > Details & settings > set a budget alert (for example $1).
+2. Project settings > Your apps > Add app > **Android**. Package name: `com.markdave.wernau`. Register, download **google-services.json**, and upload it to the top level of this repo (next to package.json). The next APK build turns push on by itself.
+3. Deploy the cloud functions and database rules once, from the browser:
+   - In this repo on GitHub: Code (green button) > Codespaces > Create codespace on main.
+   - In the terminal at the bottom, run:
+     ```
+     cd functions && npm install && cd ..
+     npx firebase-tools login --no-localhost
+     npx firebase-tools deploy --only functions,database --project wer-na-u-2d99d
+     ```
+   - Follow the login link, paste the code back, and wait for "Deploy complete". Then stop the codespace (Codespaces menu > Stop) so it doesn't use your free hours.
+   Run the deploy line again only if `functions/` or `firebase-rules.json` changes.
+
 ## What's in this version
+- Places: add Home, School, Work on the map; everyone is alerted when someone arrives or leaves (detected on the phone, no extra battery)
+- Driving reports: trips are recorded automatically; score, hard braking, rapid acceleration, speeding over 80 km/h, phone use while moving
+- Crash detection: during drives, a hard jolt (over 4 g) followed by a stop asks "Are you okay?"; no answer in 30 s sends an SOS with the location
+- Push notifications for SOS, crash alerts and place alerts, even when the app is closed (after step 4)
+- New app icon, notification icon and splash screen (`resources/`; regenerate with `resources/make-icons.py`)
 - Live family map (OpenStreetMap), with name, speed while moving, battery, and last update
 - Background sharing with a persistent notification; pause anytime
 - SOS: hold the red button 3 seconds; everyone with the app running gets an alert and a notification
@@ -35,5 +56,7 @@ The web API key is meant to be public; the database rules are what keep each fam
 - Low data use: live family updates only stream while the app is open, location is sent only after real movement, and "Use less mobile data" loads fewer map tiles
 - Weak signal: shows a "No signal" banner, queues your newest location and any SOS until signal returns, and can text your SOS location to an emergency number
 
-## Coming next
-Place alerts (geofences), driving reports, crash detection, and push notifications that reach phones even when the app has been fully closed.
+## Good to know
+- Trips and crash detection need GPS, so they pause in battery saver.
+- Phone use is counted when the phone is unlocked while the car is moving, so it can't tell a passenger from the driver.
+- Crash detection can be fooled by a hard pothole followed by a stop; that's what the 30-second "I'm okay" button is for.

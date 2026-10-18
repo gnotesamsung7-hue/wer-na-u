@@ -22,6 +22,11 @@
           "$uid": {
             ".write": "auth != null && auth.uid === $uid"
           }
+        },
+        "places": {
+          "$pid": {
+            ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
+          }
         }
       }
     },
@@ -39,6 +44,31 @@
         ".indexOn": ["ts"],
         "$sid": {
           ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists() && (!data.exists() || data.child('uid').val() === auth.uid)"
+        }
+      }
+    },
+    "events": {
+      "$cid": {
+        ".read": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
+        ".indexOn": ["ts"],
+        "$eid": {
+          ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
+        }
+      }
+    },
+    "trips": {
+      "$cid": {
+        "$uid": {
+          ".read": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
+          ".write": "auth != null && auth.uid === $uid && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
+          ".indexOn": ["start"]
+        }
+      }
+    },
+    "tokens": {
+      "$cid": {
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid"
         }
       }
     }
