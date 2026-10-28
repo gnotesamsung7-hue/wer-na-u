@@ -5,6 +5,7 @@ import {
   query, orderByChild, startAt, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { firebaseConfig } from "./firebase-config.js";
+import { PUSH_ENABLED } from "./push-config.js";
 
 /* ---------- Native plugins (Capacitor) with browser fallbacks ---------- */
 const Cap = window.Capacitor;
@@ -15,6 +16,8 @@ const Notify = plugin("LocalNotifications");
 const Device = plugin("Device");
 const Haptics = plugin("Haptics");
 const Prefs = plugin("Preferences");
+const Push = PUSH_ENABLED ? plugin("PushNotifications") : null;
+const SPEED_LIMIT_KMH = 80;
 
 /* ---------- Settings ---------- */
 // Two power modes. The native plugin is patched (scripts/patch-plugin.js) so that a
@@ -27,7 +30,6 @@ const LOW_BATTERY = 0.20;
 const BATTERY_CHECK_MS = 5 * 60_000;
 const STALE_MS = 15 * 60_000;         // grey out pins older than this
 const SOS_WINDOW_MS = 60 * 60_000;    // SOS alerts older than 1 hour are ignored
-const SOS_HOLD_MS = 3000;
 const PALETTE = ["#D9480F", "#0B7A75", "#1F5FA8", "#5B4B8A", "#B5367A", "#7A5C12", "#2F7D32", "#C92A2A"];
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -40,6 +42,9 @@ const S = {
   online: true, pendingFix: null, visible: document.visibilityState !== "hidden",
   map: null, markers: {}, fitted: false,
   listeners: [], sosListener: null,
+  tab: "family", events: {}, trips: {}, driveUid: null, tripRef: null,
+  placeLayers: {}, placesJson: "", pendingOpen: null,
+  nearby: {}, eventsListener: null, found: {}, foundLayers: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -51,7 +56,7 @@ const store = {
 /* ---------- Screens & UI helpers ---------- */
 function show(screen) {
   for (const s of ["loading", "welcome", "permission", "app"]) $("screen-" + s).hidden = s !== screen;
-  if (screen === "app") setTimeout(() => S.map && S.map.invalidateSize(), 50);
+  if (screen === "app") setTimeout(() => { if (S.map) S.map.invalidateSize(); maybeOpenPending(); }, 50);
 }
 let toastTimer;
 function toast(msg) {
@@ -197,7 +202,7 @@ $("btn-skip").addEventListener("click", () => {
 function enterApp() {
   initMap();
   listen();
-  setupNotifications();
+  setupNotifications().then(setupPush);
   const pref = store.get("sharing");
   if (!pref) { show("permission"); return; }
   show("app");
@@ -237,6 +242,7 @@ function flyTo(pos, zoom) {
 
 function listen() {
   listenSos();
+  listenEvents();
   listenLive();
   onValue(ref(db, ".info/connected"), (snap) => {
     S.online = snap.val() === true;
@@ -254,6 +260,30 @@ function listenSos() {
   S.sosListener = sosQuery;
 }
 
+// Place alerts also stay connected in the background (they're small), so they can notify
+// even without push notifications set up.
+function listenEvents() {
+  if (S.eventsListener) off(S.eventsListener);
+  const evQuery = query(ref(db, `events/${S.cid}`), orderByChild("ts"), startAt(Date.now() - 24 * 3600_000));
+  let first = true;
+  onValue(evQuery, (snap) => {
+    const next = snap.val() || {};
+    if (!first) {
+      for (const [id, e] of Object.entries(next)) {
+        if (S.events[id] || e.uid === S.uid) continue;
+        if (S.visible) toast(eventText(e));
+        else if (!PUSH_ENABLED && Notify) {
+          Notify.schedule({ notifications: [{ id: hashInt(id), channelId: "places", title: eventText(e), body: "Open Wer na U? to see the map." }] }).catch(() => {});
+        }
+      }
+    }
+    first = false;
+    S.events = next;
+    renderEvents();
+  }, (e) => console.error(e));
+  S.eventsListener = evQuery;
+}
+
 // Live family positions only stream while the app is on screen, which saves data and battery.
 function listenLive() {
   stopListening();
@@ -266,13 +296,22 @@ function listenLive() {
     $("circle-name").textContent = S.circle.meta ? S.circle.meta.name : "Family";
     $("invite-code").textContent = S.circle.meta ? S.circle.meta.code : "------";
     render();
+    renderPlaces();
+    renderDrivePeople();
+    if (!S.circle.bleKey) makeBleKey();
+    const pj = JSON.stringify([S.circle.places || {}, Object.keys(S.circle.members), S.circle.bleKey || ""]);
+    if (pj !== S.placesJson) { S.placesJson = pj; if (store.get("sharing") === "on") writeNativeConfig(true); }
   }, (e) => console.error(e));
   onValue(locRef, (snap) => { S.locations = snap.val() || {}; render(); }, (e) => console.error(e));
-  S.listeners = [circleRef, locRef];
+  const nearRef = ref(db, `nearby/${S.cid}`);
+  onValue(nearRef, (snap) => { S.nearby = snap.val() || {}; render(); }, () => {});
+  S.listeners = [circleRef, locRef, nearRef];
+  if (S.tab === "drives") listenTrips();
 }
 function stopListening() {
   for (const r of S.listeners) off(r);
   S.listeners = [];
+  if (S.tripRef) { off(S.tripRef); S.tripRef = null; }
 }
 
 setInterval(() => { if (S.circle && S.visible) render(); }, 30_000);
@@ -293,8 +332,19 @@ function activeSosFor(uid) {
   return Object.entries(S.sos).find(([, s]) => s.uid === uid && s.active && Date.now() - (s.ts || 0) < SOS_WINDOW_MS);
 }
 
+function nearbyFor(uid, loc) {
+  const n = S.nearby[uid];
+  if (!n || !n.ts) return null;
+  if (loc && loc.ts && loc.ts >= n.ts) return null;           // their own GPS is newer
+  if (loc && loc.ts && Date.now() - loc.ts < STALE_MS) return null;
+  return n;
+}
+
 function memberStatus(uid, loc) {
   if (activeSosFor(uid)) return { text: "SOS: needs help", cls: "alert" };
+  const near = nearbyFor(uid, loc);
+  if (near) return { text: `Near ${near.by === S.uid ? "your" : `${near.byName || "a family"}'s`} phone (Bluetooth), ${ago(near.ts)}`, cls: "ble" };
+  if (S.found[uid]) return { text: `Seen by nearby network ${ago(S.found[uid].ts)}`, cls: "ble" };
   if (!loc) return { text: "No location yet", cls: "" };
   if (loc.sharing === false) return { text: "Paused sharing", cls: "" };
   const age = Date.now() - (loc.ts || 0);
@@ -327,8 +377,12 @@ function render() {
         <span class="member-meta">${batt !== null ? `<span class="${batt <= 15 && !loc.charging ? "low" : ""}">${batt}%${loc.charging ? " charging" : ""}</span><br>` : ""}${loc ? ago(loc.ts) : ""}</span>
       </button>`;
     li.querySelector("button").addEventListener("click", () => {
-      if (loc && loc.lat) flyTo([loc.lat, loc.lng], 16);
-      else toast(`${m.name} hasn't shared a location yet.`);
+      const near = nearbyFor(uid, loc);
+      const stale = !loc || !loc.ts || Date.now() - loc.ts > 30 * 60_000;
+      if (near) flyTo([near.lat, near.lng], 17);
+      else if (loc && loc.lat) flyTo([loc.lat, loc.lng], 16);
+      if (uid !== S.uid && stale && !near) searchNetwork(uid, m.name);
+      else if (!loc || !loc.lat) toast(`${m.name} hasn't shared a location yet.`);
     });
     list.appendChild(li);
   }
@@ -345,13 +399,15 @@ function renderMarkers(members) {
   const seen = new Set();
   const pts = [];
   for (const [uid, m] of members) {
-    const loc = S.locations[uid];
+    let loc = S.locations[uid];
+    const near = nearbyFor(uid, loc);
+    if (near) loc = { ...loc, lat: near.lat, lng: near.lng, ts: near.ts, speed: 0 };
     if (!loc || typeof loc.lat !== "number") continue;
     seen.add(uid);
     pts.push([loc.lat, loc.lng]);
     const age = Date.now() - (loc.ts || 0);
     const moving = loc.speed && loc.speed > 2.5 && age < 3 * 60_000;
-    const cls = [uid === S.uid ? "me" : "", age > STALE_MS || loc.sharing === false ? "stale" : "", activeSosFor(uid) ? "sos" : ""].join(" ");
+    const cls = [near ? "ble" : "", uid === S.uid ? "me" : "", age > STALE_MS || loc.sharing === false ? "stale" : "", activeSosFor(uid) ? "sos" : ""].join(" ");
     const html = `<div class="pin-wrap"><div class="pin-dot ${cls}" style="background:${esc(m.color || PALETTE[0])}">${esc(initials(m.name))}</div>${moving ? `<div class="pin-tag">${Math.round(loc.speed * 3.6)} km/h</div>` : ""}</div>`;
     const icon = L.divIcon({ html, className: "", iconSize: [60, 66], iconAnchor: [30, 25] });
     if (S.markers[uid]) { S.markers[uid].setLatLng([loc.lat, loc.lng]); S.markers[uid].setIcon(icon); }
@@ -391,11 +447,20 @@ async function writeNativeConfig(sharing) {
   if (!Prefs || !S.cid || !auth.currentUser) return;
   const cfg = {
     db: firebaseConfig.databaseURL.replace(/\/$/, ""),
-    path: `locations/${S.cid}/${S.uid}`,
+    cid: S.cid,
+    uid: S.uid,
+    name: S.profile ? S.profile.name : "",
     apiKey: firebaseConfig.apiKey,
     refreshToken: auth.currentUser.refreshToken,
     sharing,
     saver: store.get("saver") === "on",
+    speedLimitKmh: SPEED_LIMIT_KMH,
+    places: (S.circle && S.circle.places) || {},
+    placesAt: Date.now(),
+    ble: store.get("ble") === "on",
+    relay: true,
+    bleKey: (S.circle && S.circle.bleKey) || "",
+    members: S.circle && S.circle.members ? Object.keys(S.circle.members) : [],
   };
   try { await Prefs.set({ key: "wnu_cfg", value: JSON.stringify(cfg) }); } catch (e) { console.warn(e); }
 }
@@ -534,39 +599,79 @@ $("in-sms").addEventListener("change", (e) => store.set("sms", e.target.value.re
 $("btn-resume").addEventListener("click", () => startSharing());
 $("tg-sharing").addEventListener("change", (e) => (e.target.checked ? startSharing() : stopSharing()));
 
-/* ---------- SOS ---------- */
-const sosBtn = $("btn-sos");
-let holdTimer = null;
-function holdStart(e) {
-  e.preventDefault();
-  sosBtn.classList.add("holding");
-  if (Haptics) Haptics.impact({ style: "LIGHT" }).catch(() => {});
-  holdTimer = setTimeout(fireSos, SOS_HOLD_MS);
+/* ---------- SOS (one touch, 5-second cancel window) ---------- */
+const SOS_COUNTDOWN = 5;
+let sosTimer = null, sosLeft = 0, mySosId = null;
+
+$("btn-sos").addEventListener("click", () => openSosCountdown());
+
+function openSosCountdown() {
+  if (!S.cid || !$("sos-overlay").hidden) return;
+  $("sos-overlay").hidden = false;
+  $("sos-count-view").hidden = false;
+  $("sos-sent-view").hidden = true;
+  sosLeft = SOS_COUNTDOWN;
+  tickSos();
+  $("btn-sos-cancel").focus();
+  if (Haptics) Haptics.vibrate({ duration: 300 }).catch(() => {});
+  sosTimer = setInterval(() => {
+    sosLeft -= 1;
+    if (sosLeft <= 0) { clearInterval(sosTimer); sosTimer = null; fireSos(); }
+    else { tickSos(); if (Haptics) Haptics.impact({ style: "HEAVY" }).catch(() => {}); }
+  }, 1000);
 }
-function holdEnd() {
-  clearTimeout(holdTimer);
-  holdTimer = null;
-  sosBtn.classList.remove("holding");
+function tickSos() {
+  $("sos-num").textContent = sosLeft;
+  $("sos-ring").style.strokeDashoffset = String(327 * (1 - sosLeft / SOS_COUNTDOWN));
 }
-sosBtn.addEventListener("pointerdown", holdStart);
-["pointerup", "pointerleave", "pointercancel"].forEach((ev) => sosBtn.addEventListener(ev, holdEnd));
-sosBtn.addEventListener("contextmenu", (e) => e.preventDefault());
-sosBtn.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && !holdTimer) holdStart(e); });
-sosBtn.addEventListener("keyup", holdEnd);
+function closeSosOverlay() {
+  clearInterval(sosTimer); sosTimer = null;
+  $("sos-overlay").hidden = true;
+}
+$("btn-sos-cancel").addEventListener("click", () => { closeSosOverlay(); toast("SOS cancelled. Nothing was sent."); });
+$("btn-sos-now").addEventListener("click", () => { clearInterval(sosTimer); sosTimer = null; fireSos(); });
+$("btn-sos-close").addEventListener("click", closeSosOverlay);
+$("btn-sos-safe").addEventListener("click", async () => {
+  const mine = Object.entries(S.sos).filter(([, x]) => x.uid === S.uid && x.active);
+  for (const [sid] of mine) await cancelSos(sid);
+  closeSosOverlay();
+});
 
 async function fireSos() {
-  holdEnd();
-  if (Haptics) Haptics.vibrate({ duration: 600 }).catch(() => {});
+  if (Haptics) Haptics.vibrate({ duration: 800 }).catch(() => {});
   const fix = S.lastFix;
-  const data = { uid: S.uid, name: S.profile.name, active: true, ts: serverTimestamp() };
+  const data = { uid: S.uid, name: S.profile.name, type: "sos", active: true, ts: serverTimestamp() };
   if (fix) { data.lat = fix.latitude; data.lng = fix.longitude; }
-  // Firebase keeps this in a queue and sends it the moment signal comes back.
+  // Firebase queues this and sends it the moment signal comes back.
   const sent = push(ref(db, `sos/${S.cid}`), data);
+  mySosId = sent.key;
   if (fix) writeLocation(fix);
   if (store.get("sharing") !== "on") startSharing();
-  if (!S.online) { showOfflineSos(fix); return; }
-  try { await sent; toast("SOS sent to your family"); }
-  catch (e) { console.error(e); showOfflineSos(fix); }
+
+  $("sos-count-view").hidden = true;
+  $("sos-sent-view").hidden = false;
+  const num = store.get("sms");
+  const where = fix ? ` My location: https://maps.google.com/?q=${fix.latitude.toFixed(6)},${fix.longitude.toFixed(6)}` : "";
+  const text = $("btn-sos-text");
+  if (num) {
+    text.href = `sms:${num}?body=${encodeURIComponent(`SOS from ${S.profile.name} (Wer na U?). I need help.${where}`)}`;
+    text.hidden = false;
+  } else text.hidden = true;
+  $("sos-sent-copy").textContent = S.online
+    ? "Your family can see where you are. Stay where you are if it's safe."
+    : "No internet right now. Your SOS will send by itself when signal returns. You can also call or text for help.";
+  try { await sent; } catch (e) { console.error(e); }
+}
+
+// Opened from the "SOS" home-screen shortcut (long-press the app icon).
+const AppPlugin = plugin("App");
+function handleUrl(url) { if (url && url.startsWith("wernau://sos")) S.pendingOpen = "sos"; maybeOpenPending(); }
+function maybeOpenPending() {
+  if (S.pendingOpen === "sos" && S.cid && !$("screen-app").hidden) { S.pendingOpen = null; openSosCountdown(); }
+}
+if (AppPlugin) {
+  AppPlugin.getLaunchUrl().then((r) => r && handleUrl(r.url)).catch(() => {});
+  AppPlugin.addListener("appUrlOpen", (e) => handleUrl(e.url)).catch(() => {});
 }
 
 function showOfflineSos(fix) {
@@ -600,8 +705,8 @@ function renderSos() {
     const div = document.createElement("div");
     div.className = "banner" + (mine ? " mine" : "");
     div.innerHTML = mine
-      ? `<div class="banner-text"><strong>Your SOS is on</strong><span>Your family can see your location.</span></div><button>Cancel SOS</button>`
-      : `<div class="banner-text"><strong>${esc(s.name)} needs help</strong><span>SOS sent ${ago(s.ts)}</span></div><button>Show on map</button>`;
+      ? `<div class="banner-text"><strong>${s.type === "crash" ? "Crash alert sent" : "Your SOS is on"}</strong><span>Your family can see your location.</span></div><button>Cancel SOS</button>`
+      : `<div class="banner-text"><strong>${esc(s.name)} ${s.type === "crash" ? "may have crashed" : "needs help"}</strong><span>${s.type === "crash" ? "Hard impact, no response" : "SOS sent"} ${ago(s.ts)}</span></div><button>Show on map</button>`;
     div.querySelector("button").addEventListener("click", () => {
       if (mine) return cancelSos(sid);
       const loc = S.locations[s.uid];
@@ -623,13 +728,14 @@ async function setupNotifications() {
   if (!Notify) return;
   try {
     await Notify.requestPermissions();
-    await Notify.createChannel({ id: "sos", name: "SOS alerts", description: "When someone in your family presses SOS", importance: 5, visibility: 1, vibration: true });
+    await Notify.createChannel({ id: "sos", name: "SOS and crash alerts", description: "When someone in your family presses SOS or may have crashed", importance: 5, visibility: 1, vibration: true });
+    await Notify.createChannel({ id: "places", name: "Place alerts", description: "When someone arrives at or leaves a family place", importance: 4, visibility: 1, vibration: true });
   } catch (e) { console.warn(e); }
 }
 
 async function alertSos(sid, s) {
   if (Haptics) Haptics.vibrate({ duration: 1200 }).catch(() => {});
-  if (Notify) {
+  if (Notify && !PUSH_ENABLED) { // with push on, the cloud function already sent a notification
     try {
       await Notify.schedule({ notifications: [{
         id: hashInt(sid), channelId: "sos",
@@ -653,8 +759,337 @@ $("btn-leave").addEventListener("click", async () => {
   stopListening();
   try {
     await remove(ref(db, `locations/${S.cid}/${S.uid}`));
+    await remove(ref(db, `tokens/${S.cid}/${S.uid}`)).catch(() => {});
     await remove(ref(db, `circles/${S.cid}/members/${S.uid}`));
     await update(ref(db, `users/${S.uid}`), { circle: null });
   } catch (e) { console.error(e); }
   location.reload();
+});
+
+/* ---------- Push notifications (work even when the app is closed) ---------- */
+async function setupPush() {
+  if (!Push) return;
+  try {
+    await Push.addListener("registration", (t) => {
+      set(ref(db, `tokens/${S.cid}/${S.uid}`), t.value).catch((e) => console.error(e));
+    });
+    await Push.addListener("registrationError", (e) => console.warn("Push registration failed", e));
+    await Push.addListener("pushNotificationReceived", (n) => {
+      // App is open: show it inside the app instead of the notification tray.
+      const d = n.data || {};
+      if (d.kind === "place") toast(n.title);
+    });
+    await Push.addListener("pushNotificationActionPerformed", (a) => {
+      const d = (a.notification && a.notification.data) || {};
+      if (d.kind === "place") switchTab("places");
+      if (d.kind === "sos" && d.lat) setTimeout(() => flyTo([+d.lat, +d.lng], 17), 600);
+    });
+    const perm = await Push.requestPermissions();
+    if (perm.receive === "granted") await Push.register();
+  } catch (e) { console.warn(e); }
+}
+
+/* ---------- Tabs ---------- */
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+function switchTab(tab) {
+  S.tab = tab;
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.classList.toggle("on", t.dataset.tab === tab);
+    t.setAttribute("aria-selected", t.dataset.tab === tab);
+  });
+  for (const p of ["family", "places", "drives"]) $("panel-" + p).hidden = p !== tab;
+  if (tab === "drives") { renderDrivePeople(); listenTrips(); }
+  else if (S.tripRef) { off(S.tripRef); S.tripRef = null; }
+}
+
+function dayLabel(ts) {
+  const d = new Date(ts), now = new Date();
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (days === 0) return `Today ${time}`;
+  if (days === 1) return `Yesterday ${time}`;
+  return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+function timeOnly(ts) { return new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
+
+/* ---------- Places (geofences) ---------- */
+const KINDS = {
+  home:   { label: "Home",            icon: `<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>` },
+  school: { label: "School",          icon: `<path d="M2 9l10-5 10 5-10 5-10-5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/>` },
+  sports: { label: "Soccer practice", icon: `<circle cx="12" cy="12" r="9"/><path d="M12 7l4 3-1.5 4.5h-5L8 10z"/><path d="M12 3v4M21 10l-5 0M18 19l-3.5-4.5M6 19l3.5-4.5M3 10h5"/>` },
+  work:   { label: "Work",            icon: `<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>` },
+  other:  { label: "Other",           icon: `<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>` },
+};
+const kindSvg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${(KINDS[k] || KINDS.other).icon}</svg>`;
+let editingPid = null, formKind = "home";
+
+function placeSummary(p) {
+  const when = p.arrive !== false && p.leave !== false ? "Arrive & leave" : p.arrive !== false ? "Arrive only" : p.leave !== false ? "Leave only" : "Alerts off";
+  const people = p.people && Object.keys(p.people).length
+    ? Object.keys(p.people).map((u) => (S.circle.members[u] ? (u === S.uid ? "you" : S.circle.members[u].name) : null)).filter(Boolean).join(", ")
+    : "everyone";
+  return `${when} · ${people} · ${p.radius} m`;
+}
+
+function renderPlaces() {
+  const places = (S.circle && S.circle.places) || {};
+  const list = $("place-list");
+  list.innerHTML = "";
+  const entries = Object.entries(places).sort(([, a], [, b]) => (a.name || "").localeCompare(b.name || ""));
+  if (!entries.length) {
+    list.innerHTML = `<li class="empty-state">No zones yet. Add Home, School, Soccer practice or Work and you'll be told when someone arrives or leaves.</li>`;
+  }
+  for (const [pid, p] of entries) {
+    const inside = Object.entries(S.locations).filter(([, l]) => l && l.lat && distance({ latitude: l.lat, longitude: l.lng }, { latitude: p.lat, longitude: p.lng }) <= p.radius)
+      .map(([u]) => (S.circle.members[u] ? (u === S.uid ? "You" : S.circle.members[u].name) : null)).filter(Boolean);
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="place-ico ${esc(p.kind || "other")}">${kindSvg(p.kind)}</span>
+      <span class="grow"><span class="title">${esc(p.name)}</span><br><span class="muted">${esc(placeSummary(p))}</span>${inside.length ? `<br><span class="here">Here now: ${esc(inside.join(", "))}</span>` : ""}</span>
+      <button class="icon-btn" aria-label="Edit ${esc(p.name)}">Edit</button>`;
+    li.querySelector(".grow").addEventListener("click", () => flyTo([p.lat, p.lng], 16));
+    li.querySelector("button").addEventListener("click", () => openPlaceForm(pid));
+    list.appendChild(li);
+  }
+  drawPlaces(places);
+}
+
+function drawPlaces(places) {
+  if (!S.map) return;
+  for (const [pid, layer] of Object.entries(S.placeLayers)) if (!places[pid]) { layer.remove(); delete S.placeLayers[pid]; }
+  for (const [pid, p] of Object.entries(places)) {
+    if (S.placeLayers[pid]) S.placeLayers[pid].remove();
+    const c = L.circle([p.lat, p.lng], { radius: p.radius, color: "#0B7A75", weight: 2, dashArray: "6 5", fillColor: "#0B7A75", fillOpacity: 0.08, interactive: false });
+    c.bindTooltip(esc(p.name), { permanent: true, direction: "center", className: "place-label" });
+    S.placeLayers[pid] = c.addTo(S.map);
+  }
+}
+
+function renderKinds() {
+  const box = $("place-kinds");
+  box.innerHTML = "";
+  for (const [k, v] of Object.entries(KINDS)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "kind" + (k === formKind ? " on" : "");
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", k === formKind);
+    b.innerHTML = `${kindSvg(k)}${esc(v.label)}`;
+    b.addEventListener("click", () => {
+      const old = KINDS[formKind].label;
+      formKind = k;
+      const input = $("in-place");
+      if (k !== "other" && (!input.value || input.value === old || Object.values(KINDS).some((x) => x.label === input.value))) input.value = v.label;
+      if (k === "other" && Object.values(KINDS).some((x) => x.label === input.value)) input.value = "";
+      renderKinds();
+    });
+    box.appendChild(b);
+  }
+}
+
+function renderPeoplePicker(selected) {
+  const box = $("place-people");
+  box.innerHTML = "";
+  const members = Object.entries(S.circle.members);
+  const all = !selected || !Object.keys(selected).length;
+  const allLabel = document.createElement("label");
+  allLabel.className = "check";
+  allLabel.innerHTML = `<input type="checkbox" data-all ${all ? "checked" : ""}> Everyone`;
+  box.appendChild(allLabel);
+  for (const [uid, m] of members) {
+    const l = document.createElement("label");
+    l.className = "check";
+    l.innerHTML = `<input type="checkbox" data-uid="${esc(uid)}" ${!all && selected[uid] ? "checked" : ""}> ${esc(uid === S.uid ? "You" : m.name)}`;
+    box.appendChild(l);
+  }
+  box.querySelector("[data-all]").addEventListener("change", (e) => {
+    if (e.target.checked) box.querySelectorAll("[data-uid]").forEach((x) => (x.checked = false));
+  });
+  box.querySelectorAll("[data-uid]").forEach((x) => x.addEventListener("change", () => {
+    const any = [...box.querySelectorAll("[data-uid]")].some((y) => y.checked);
+    box.querySelector("[data-all]").checked = !any;
+  }));
+}
+
+function openPlaceForm(pid) {
+  editingPid = pid || null;
+  const p = pid ? S.circle.places[pid] : null;
+  formKind = p ? (p.kind || "other") : "home";
+  if (p) S.map.setView([p.lat, p.lng], 16);
+  else { const me = S.locations[S.uid]; if (me && me.lat) S.map.setView([me.lat, me.lng], 16); }
+  $("place-form-title").textContent = p ? `Edit ${p.name}` : "Move the map to the place";
+  $("in-place").value = p ? p.name : KINDS.home.label;
+  $("in-radius").value = String(p ? p.radius : 150);
+  $("in-arrive").checked = p ? p.arrive !== false : true;
+  $("in-leave").checked = p ? p.leave !== false : true;
+  $("btn-place-delete").hidden = !p;
+  renderKinds();
+  renderPeoplePicker(p && p.people);
+  $("place-picker").hidden = false;
+}
+
+$("btn-add-place").addEventListener("click", () => openPlaceForm(null));
+$("btn-place-cancel").addEventListener("click", () => { $("place-picker").hidden = true; });
+$("btn-place-delete").addEventListener("click", async () => {
+  const p = S.circle.places[editingPid];
+  if (!p || !confirm(`Remove ${p.name}? Nobody will get alerts for it anymore.`)) return;
+  try { await remove(ref(db, `circles/${S.cid}/places/${editingPid}`)); $("place-picker").hidden = true; toast(`${p.name} removed`); }
+  catch (e) { console.error(e); toast("Couldn't remove it. Try again."); }
+});
+$("form-place").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("in-place").value.trim();
+  if (!name) return;
+  // The pin sits over the middle of the visible map.
+  const size = S.map.getSize();
+  const center = S.map.containerPointToLatLng([size.x / 2, size.y / 2]);
+  const people = {};
+  $("place-people").querySelectorAll("[data-uid]").forEach((x) => { if (x.checked) people[x.dataset.uid] = true; });
+  const data = {
+    name, kind: formKind,
+    lat: +center.lat.toFixed(6), lng: +center.lng.toFixed(6),
+    radius: +$("in-radius").value,
+    arrive: $("in-arrive").checked, leave: $("in-leave").checked,
+    people: Object.keys(people).length ? people : null,
+  };
+  try {
+    if (editingPid) await update(ref(db, `circles/${S.cid}/places/${editingPid}`), data);
+    else await push(ref(db, `circles/${S.cid}/places`), { ...data, by: S.uid, at: serverTimestamp() });
+    $("place-picker").hidden = true;
+    toast(`${name} saved.`);
+  } catch (err) { console.error(err); toast("Couldn't save the place. Check your internet."); }
+});
+
+function eventText(e) {
+  return `${e.name || "Someone"} ${e.type === "arrive" ? "arrived at" : "left"} ${e.place || "a place"}`;
+}
+function renderEvents() {
+  const list = $("event-list");
+  const items = Object.values(S.events).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 30);
+  list.innerHTML = items.length ? "" : `<li class="empty-state">No arrivals or departures yet today.</li>`;
+  for (const e of items) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="time">${timeOnly(e.ts || Date.now())}</span><span class="grow">${esc(eventText(e))}</span>`;
+    list.appendChild(li);
+  }
+}
+
+/* ---------- Driving reports ---------- */
+function renderDrivePeople() {
+  if (!S.circle || !S.circle.members) return;
+  if (!S.driveUid || !S.circle.members[S.driveUid]) S.driveUid = S.uid;
+  const box = $("drive-people");
+  box.innerHTML = "";
+  const members = Object.entries(S.circle.members)
+    .sort(([a, x], [b, y]) => (a === S.uid ? -1 : b === S.uid ? 1 : (x.name || "").localeCompare(y.name || "")));
+  for (const [uid, m] of members) {
+    const b = document.createElement("button");
+    b.className = "chip" + (uid === S.driveUid ? " on" : "");
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", uid === S.driveUid);
+    b.textContent = uid === S.uid ? "You" : m.name;
+    b.addEventListener("click", () => { S.driveUid = uid; renderDrivePeople(); listenTrips(); });
+    box.appendChild(b);
+  }
+}
+
+function listenTrips() {
+  if (!S.cid || !S.driveUid) return;
+  if (S.tripRef) off(S.tripRef);
+  S.trips = {};
+  renderDriveReport(true);
+  S.tripRef = query(ref(db, `trips/${S.cid}/${S.driveUid}`), orderByChild("start"), startAt(Date.now() - 7 * 86400_000));
+  onValue(S.tripRef, (snap) => { S.trips = snap.val() || {}; renderDriveReport(false); }, (e) => console.error(e));
+}
+
+function renderDriveReport(loading) {
+  const box = $("drive-report");
+  if (loading) { box.innerHTML = `<p class="empty-state">Loading drives…</p>`; return; }
+  const trips = Object.values(S.trips).sort((a, b) => b.start - a.start);
+  if (!trips.length) {
+    box.innerHTML = `<p class="empty-state">No drives in the last 7 days. Trips are recorded automatically when the car goes faster than about 20 km/h, with sharing on and battery saver off.</p>`;
+    return;
+  }
+  const sum = (k) => trips.reduce((t, x) => t + (x[k] || 0), 0);
+  const km = sum("km");
+  const score = Math.round(trips.reduce((t, x) => t + x.score * Math.max(x.km, 0.5), 0) / trips.reduce((t, x) => t + Math.max(x.km, 0.5), 0));
+  const top = Math.max(...trips.map((t) => t.maxKmh || 0));
+  const verdict = score >= 85 ? "Safe driving" : score >= 70 ? "Good, with room to improve" : "Needs attention";
+  const dash = Math.round(2 * Math.PI * 40 * score / 100);
+  box.innerHTML = `
+    <div class="score">
+      <div class="score-ring" role="img" aria-label="Safety score ${score} out of 100">
+        <svg viewBox="0 0 96 96"><circle class="track" cx="48" cy="48" r="40"/><circle class="val" cx="48" cy="48" r="40" stroke-dasharray="${dash} 252"/></svg>
+        <span>${score}</span>
+      </div>
+      <div><strong>${verdict}</strong><p>${sum("hardBrakes")} hard brakes, ${sum("speeding")} times over ${SPEED_LIMIT_KMH} km/h, phone used ${sum("phoneUse")} ${sum("phoneUse") === 1 ? "time" : "times"} while moving.</p></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>${trips.length}</b><span>${trips.length === 1 ? "trip" : "trips"}</span></div>
+      <div class="stat"><b>${Math.round(km)} km</b><span>driven</span></div>
+      <div class="stat"><b>${top} km/h</b><span>top speed</span></div>
+    </div>
+    <h3 class="sub">Recent trips</h3>
+    <ul class="rows">${trips.slice(0, 15).map((t) => {
+      const mins = Math.max(1, Math.round((t.end - t.start) / 60000));
+      const cls = t.score >= 85 ? "" : t.score >= 70 ? "mid" : "low";
+      const notes = [t.hardBrakes ? `${t.hardBrakes} hard brake${t.hardBrakes > 1 ? "s" : ""}` : "", t.speeding ? `${t.speedingMin || 1} min speeding` : "", t.phoneUse ? `phone ${t.phoneUse}x` : ""].filter(Boolean).join(", ");
+      return `<li><span class="grow"><span class="title">${dayLabel(t.start)}</span><br><span class="muted">${t.km} km · ${mins} min · max ${t.maxKmh} km/h${notes ? ` · ${esc(notes)}` : ""}</span></span><span class="trip-score ${cls}">${t.score}</span></li>`;
+    }).join("")}</ul>`;
+}
+
+/* ---------- Bluetooth nearby network ---------- */
+function b64(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s); }
+function fromB64(str) { return Uint8Array.from(atob(str), (c) => c.charCodeAt(0)); }
+
+async function makeBleKey() {
+  try {
+    const key = b64(crypto.getRandomValues(new Uint8Array(32)));
+    await set(ref(db, `circles/${S.cid}/bleKey`), key);
+  } catch { /* someone else in the family already made it */ }
+}
+
+// Same formula as native/WnuBle.java: first 16 bytes of HMAC-SHA256(key, "<uid>:<15-min window>").
+async function bleToken(key, uid, epoch) {
+  const k = await crypto.subtle.importKey("raw", fromB64(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${uid}:${epoch}`)));
+  return [...sig.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Looks up the anonymous sightings other Wer na U? phones left for this member's rotating IDs.
+async function searchNetwork(uid, name) {
+  const key = S.circle && S.circle.bleKey;
+  if (!key) return;
+  toast(`Checking the nearby network for ${name}…`);
+  const nowEpoch = Math.floor(Date.now() / 900_000);
+  const tokens = [];
+  for (let e = nowEpoch; e > nowEpoch - 96; e--) tokens.push(await bleToken(key, uid, e)); // last 24 hours
+  let best = null;
+  for (let i = 0; i < tokens.length; i += 12) {
+    const snaps = await Promise.all(tokens.slice(i, i + 12).map((t) => get(ref(db, `sightings/${t}`)).catch(() => null)));
+    for (const sn of snaps) {
+      const v = sn && sn.val();
+      if (!v) continue;
+      for (const x of Object.values(v)) if (x && x.ts && (!best || x.ts > best.ts)) best = x;
+    }
+    if (best) break; // newest windows come first
+  }
+  if (!best) { toast(`${name}'s phone hasn't been spotted by the nearby network in the last 24 hours.`); return; }
+  S.found[uid] = best;
+  if (S.foundLayers[uid]) S.foundLayers[uid].remove();
+  S.foundLayers[uid] = L.circle([best.lat, best.lng], { radius: 150, color: "#1F5FA8", weight: 2, dashArray: "4 6", fillColor: "#1F5FA8", fillOpacity: 0.1 })
+    .bindTooltip(`${esc(name)}, ${ago(best.ts)}`, { permanent: true, direction: "top", className: "place-label" }).addTo(S.map);
+  flyTo([best.lat, best.lng], 16);
+  render();
+  toast(`${name}'s phone was spotted near here ${ago(best.ts)} (within about 150 m).`);
+}
+
+$("tg-ble").checked = store.get("ble") === "on";
+$("tg-ble").addEventListener("change", async (e) => {
+  store.set("ble", e.target.checked ? "on" : "off");
+  if (store.get("sharing") === "on" && BG) {
+    await writeNativeConfig(true);
+    await stopWatcher();   // restarting asks for the "Nearby devices" permission if needed
+    await startSharing();
+  }
+  toast(e.target.checked ? "Bluetooth nearby network on" : "Bluetooth nearby network off");
 });

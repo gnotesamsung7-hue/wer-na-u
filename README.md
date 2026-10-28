@@ -45,6 +45,9 @@ Needs the Firebase **Blaze** (pay-as-you-go) plan because it uses Cloud Function
 - Driving reports: trips are recorded automatically; score, hard braking, rapid acceleration, speeding over 80 km/h, phone use while moving
 - Crash detection: during drives, a hard jolt (over 4 g) followed by a stop asks "Are you okay?"; no answer in 30 s sends an SOS with the location
 - Push notifications for SOS, crash alerts and place alerts, even when the app is closed (after step 4)
+- Geofences: zones for Home, School, Soccer practice, Work or any place, each with its own size, arrive/leave choice and who to watch; "Here now" shows who's inside
+- One-touch SOS: big red button, 5-second cancel window, then Call 911 / text your emergency contact. Also an SOS button on the always-on notification (works with the app closed) and an "SOS" shortcut when you long-press the app icon
+- Bluetooth nearby network (Settings): phones broadcast a rotating anonymous Bluetooth ID; family phones nearby report where they saw a member's phone, and other Wer na U? phones leave rough anonymous sightings the family can look up. Tap a family member whose location is old to search it
 - New app icon, notification icon and splash screen (`resources/`; regenerate with `resources/make-icons.py`)
 - Live family map (OpenStreetMap), with name, speed while moving, battery, and last update
 - Background sharing with a persistent notification; pause anytime
@@ -59,4 +62,5 @@ Needs the Firebase **Blaze** (pay-as-you-go) plan because it uses Cloud Function
 ## Good to know
 - Trips and crash detection need GPS, so they pause in battery saver.
 - Phone use is counted when the phone is unlocked while the car is moving, so it can't tell a passenger from the driver.
+- The Bluetooth network only includes phones running Wer na U? with the option on. It can't use Apple's or Google's own finding networks, which are closed to other apps. It needs the missing phone to still be switched on.
 - Crash detection can be fooled by a hard pothole followed by a stop; that's what the 30-second "I'm okay" button is for.

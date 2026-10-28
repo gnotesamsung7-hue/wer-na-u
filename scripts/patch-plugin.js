@@ -74,5 +74,19 @@ replace(
 'stop service');
 
 fs.writeFileSync(file, src);
-fs.copyFileSync(path.join(__dirname, '..', 'native', 'WnuEngine.java'), path.join(dir, 'WnuEngine.java'));
-console.log('Patched background location plugin: adaptive low-power tracking + native upload');
+
+// 6. One-touch SOS button on the always-on sharing notification.
+const pluginFile = path.join(dir, 'BackgroundGeolocation.java');
+let plug = fs.readFileSync(pluginFile, 'utf8');
+const at = '            backgroundNotification = builder.build();';
+if (!plug.includes(at)) { console.error('Patch failed (notification SOS): plugin code changed.'); process.exit(1); }
+plug = plug.replace(at, '            WnuSos.addAction(getContext(), builder);\n' + at);
+const addAt = '        service.addWatcher(';
+if (!plug.includes(addAt)) { console.error('Patch failed (bluetooth permission): plugin code changed.'); process.exit(1); }
+plug = plug.replace(addAt, '        WnuBle.askPermission(getActivity());\n' + addAt);
+fs.writeFileSync(pluginFile, plug);
+const nativeDir = path.join(__dirname, '..', 'native');
+for (const f of fs.readdirSync(nativeDir).filter((n) => n.endsWith('.java'))) {
+  fs.copyFileSync(path.join(nativeDir, f), path.join(dir, f));
+}
+console.log('Patched background location plugin: low-power tracking, places, trips, crash detection');

@@ -27,6 +27,9 @@
           "$pid": {
             ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
           }
+        },
+        "bleKey": {
+          ".write": "auth != null && !data.exists() && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
         }
       }
     },
@@ -41,7 +44,9 @@
     "sos": {
       "$cid": {
         ".read": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
-        ".indexOn": ["ts"],
+        ".indexOn": [
+          "ts"
+        ],
         "$sid": {
           ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists() && (!data.exists() || data.child('uid').val() === auth.uid)"
         }
@@ -50,7 +55,9 @@
     "events": {
       "$cid": {
         ".read": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
-        ".indexOn": ["ts"],
+        ".indexOn": [
+          "ts"
+        ],
         "$eid": {
           ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
         }
@@ -61,7 +68,9 @@
         "$uid": {
           ".read": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
           ".write": "auth != null && auth.uid === $uid && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
-          ".indexOn": ["start"]
+          ".indexOn": [
+            "start"
+          ]
         }
       }
     },
@@ -69,6 +78,24 @@
       "$cid": {
         "$uid": {
           ".write": "auth != null && auth.uid === $uid"
+        }
+      }
+    },
+    "nearby": {
+      "$cid": {
+        ".read": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()",
+        "$uid": {
+          ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
+        }
+      }
+    },
+    "sightings": {
+      "$tok": {
+        ".read": "auth != null",
+        ".validate": "$tok.matches(/^[0-9a-f]{32}$/)",
+        "$sid": {
+          ".write": "auth != null && !data.exists()",
+          ".validate": "newData.hasChildren(['lat', 'lng', 'ts'])"
         }
       }
     }

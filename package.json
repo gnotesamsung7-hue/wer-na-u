@@ -15,7 +15,8 @@
     "@capacitor/local-notifications": "^6.1.0",
     "leaflet": "1.9.4",
     "@capacitor/preferences": "^6.0.2",
-    "@capacitor/push-notifications": "^6.0.2"
+    "@capacitor/push-notifications": "^6.0.2",
+    "@capacitor/app": "^6.0.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.1.2"

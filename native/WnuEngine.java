@@ -8,8 +8,10 @@ package com.equimaps.capacitor_background_geolocation;
 //       moving         -> GPS every 15 s
 //       still 5+ min   -> Wi-Fi/cell location every 2 min (GPS off)
 //       battery saver  -> Wi-Fi/cell only: every 60 s moving, every 5 min still
+//       driving        -> GPS every 3 s (for trip reports and crash detection, see WnuDrive)
 //  2. Sends your location straight to Firebase only when it matters
 //     (regularly while moving, after a real change of place, or a check-in every 10-20 min).
+//  3. Feeds every fix to WnuPlaces (arrive/leave alerts) and WnuDrive (trips, crash detection).
 
 import android.content.Context;
 import android.content.Intent;
@@ -40,6 +42,7 @@ final class WnuEngine {
     static final int MODE_IDLE = 1;
     static final int MODE_SAVER_MOVING = 2;
     static final int MODE_SAVER_IDLE = 3;
+    static final int MODE_DRIVE = 4;
 
     private static final long STILL_AFTER_MS = 5 * 60_000L;
     private static final float LOW_BATTERY = 0.20f;
@@ -57,6 +60,8 @@ final class WnuEngine {
 
     private WnuEngine() {}
 
+    static Location lastFix() { return lastFix; }
+
     static void start(Context c) {
         lastMovingAt = System.currentTimeMillis();
         lastFix = null;
@@ -66,6 +71,7 @@ final class WnuEngine {
 
     static void stop(Context c) {
         mode = -1;
+        WnuBle.stop();
     }
 
     static LocationRequest request(Context c, int m) {
@@ -75,6 +81,7 @@ final class WnuEngine {
             case MODE_IDLE:         interval = 120_000; fastest = 60_000; priority = LocationRequest.PRIORITY_BALANCED_POWER_ACCURACY; break;
             case MODE_SAVER_MOVING: interval = 60_000;  fastest = 30_000; priority = LocationRequest.PRIORITY_BALANCED_POWER_ACCURACY; break;
             case MODE_SAVER_IDLE:   interval = 300_000; fastest = 120_000; priority = LocationRequest.PRIORITY_BALANCED_POWER_ACCURACY; break;
+            case MODE_DRIVE:        interval = 3_000;   fastest = 1_000;  priority = LocationRequest.PRIORITY_HIGH_ACCURACY; break;
             default:                interval = 15_000;  fastest = 5_000;  priority = LocationRequest.PRIORITY_HIGH_ACCURACY; break;
         }
         LocationRequest r = new LocationRequest();
@@ -108,7 +115,13 @@ final class WnuEngine {
         boolean saver = cfg.optBoolean("saver", false) || batteryLow(c);
         boolean still = now - lastMovingAt > STILL_AFTER_MS;
 
-        int want = saver ? (still ? MODE_SAVER_IDLE : MODE_SAVER_MOVING) : (still ? MODE_IDLE : MODE_ACTIVE);
+        try { WnuBle.sync(c, cfg); } catch (Exception e) { /* never stop tracking */ }
+        try { WnuDrive.onFix(c, cfg, loc, speed, now, saver); } catch (Exception e) { /* never stop tracking */ }
+        try { WnuPlaces.onFix(c, cfg, loc, now); } catch (Exception e) { /* never stop tracking */ }
+
+        int want = saver ? (still ? MODE_SAVER_IDLE : MODE_SAVER_MOVING)
+                : WnuDrive.inTrip() ? MODE_DRIVE
+                : (still ? MODE_IDLE : MODE_ACTIVE);
         if (want != mode) {
             try {
                 client.removeLocationUpdates(cb);
@@ -130,7 +143,7 @@ final class WnuEngine {
         upload(c, cfg, loc, moving ? speed : 0f, saver);
     }
 
-    private static JSONObject config(Context c) {
+    static JSONObject config(Context c) {
         try {
             SharedPreferences p = c.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
             String raw = p.getString("wnu_cfg", null);
@@ -178,7 +191,7 @@ final class WnuEngine {
                 ts.put(".sv", "timestamp");
                 body.put("ts", ts);
 
-                URL url = new URL(cfg.getString("db") + "/" + cfg.getString("path") + ".json?auth=" + URLEncoder.encode(token, "UTF-8"));
+                URL url = new URL(cfg.getString("db") + "/locations/" + cfg.getString("cid") + "/" + cfg.getString("uid") + ".json?auth=" + URLEncoder.encode(token, "UTF-8"));
                 int code = send(url, "PUT", "application/json", body.toString(), null);
                 if (code == 401) idToken = null;
                 if (code < 200 || code >= 300) lastSentAt = 0; // try again on the next fix
@@ -186,6 +199,57 @@ final class WnuEngine {
                 lastSentAt = 0; // no signal: try again on the next fix
             }
         });
+    }
+
+    // Adds a new record under a Firebase path (events, trips, SOS). Runs off the main thread.
+    static void post(JSONObject cfg, String path, JSONObject body) {
+        NET.execute(() -> {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    String token = token(cfg);
+                    if (token != null) {
+                        URL url = new URL(cfg.getString("db") + "/" + path + ".json?auth=" + URLEncoder.encode(token, "UTF-8"));
+                        int code = send(url, "POST", "application/json", body.toString(), null);
+                        if (code >= 200 && code < 300) return;
+                        if (code == 401) idToken = null;
+                    }
+                } catch (Exception ignore) {}
+                try { Thread.sleep(20_000L * (attempt + 1)); } catch (InterruptedException e) { return; }
+            }
+        });
+    }
+
+    // Replaces the value at a Firebase path. Runs off the main thread.
+    static void put(JSONObject cfg, String path, JSONObject body) {
+        NET.execute(() -> {
+            try {
+                String token = token(cfg);
+                if (token == null) return;
+                URL url = new URL(cfg.getString("db") + "/" + path + ".json?auth=" + URLEncoder.encode(token, "UTF-8"));
+                int code = send(url, "PUT", "application/json", body.toString(), null);
+                if (code == 401) idToken = null;
+            } catch (Exception ignore) {}
+        });
+    }
+
+    // Reads a Firebase path; call only from a background thread.
+    static String get(JSONObject cfg, String path) {
+        try {
+            String token = token(cfg);
+            if (token == null) return null;
+            URL url = new URL(cfg.getString("db") + "/" + path + ".json?auth=" + URLEncoder.encode(token, "UTF-8"));
+            StringBuilder out = new StringBuilder();
+            int code = send(url, "GET", null, null, out);
+            return code == 200 ? out.toString() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static void background(Runnable r) { NET.execute(r); }
+
+    static JSONObject serverTime() {
+        try { JSONObject ts = new JSONObject(); ts.put(".sv", "timestamp"); return ts; } catch (Exception e) { return null; }
     }
 
     // Swaps the long-lived refresh token for a short-lived ID token that Firebase accepts.
@@ -211,10 +275,12 @@ final class WnuEngine {
         con.setConnectTimeout(15_000);
         con.setReadTimeout(15_000);
         con.setRequestMethod(method);
-        con.setDoOutput(true);
-        con.setRequestProperty("Content-Type", type);
-        try (OutputStream os = con.getOutputStream()) {
-            os.write(body.getBytes(StandardCharsets.UTF_8));
+        if (body != null) {
+            con.setDoOutput(true);
+            con.setRequestProperty("Content-Type", type);
+            try (OutputStream os = con.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+            }
         }
         int code = con.getResponseCode();
         if (out != null && code == 200) {

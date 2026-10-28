@@ -14,7 +14,7 @@
 
 <!-- Loading -->
 <section id="screen-loading" class="screen splash">
-  <div class="logo-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8z"/><circle cx="12" cy="10" r="3.2" fill="#fff"/></svg></div>
+  <div class="logo-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M17.46 14.61A7.9 7.9 0 1 0 4.57 11.58L8.68 23Z"/><text x="12.2" y="11.9" text-anchor="middle" class="logo-u">U?</text></svg></div>
   <h1 class="wordmark-big">Wer na U?</h1>
   <p id="loading-msg">Connecting…</p>
 </section>
@@ -22,7 +22,7 @@
 <!-- Welcome / onboarding -->
 <section id="screen-welcome" class="screen splash" hidden>
   <div class="splash-top">
-    <div class="logo-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8z"/><circle cx="12" cy="10" r="3.2" fill="#fff"/></svg></div>
+    <div class="logo-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M17.46 14.61A7.9 7.9 0 1 0 4.57 11.58L8.68 23Z"/><text x="12.2" y="11.9" text-anchor="middle" class="logo-u">U?</text></svg></div>
     <h1 class="wordmark-big">Wer na U?</h1>
     <p class="tagline">Para alam mo, safe sila.</p>
   </div>
@@ -66,7 +66,7 @@
 
   <header class="topbar">
     <div class="wordmark-pill">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8z"/><circle cx="12" cy="10" r="3.2" fill="#fff"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M17.46 14.61A7.9 7.9 0 1 0 4.57 11.58L8.68 23Z"/><text x="12.2" y="11.9" text-anchor="middle" class="logo-u">U?</text></svg>
       <span>Wer na U?</span>
     </div>
     <div class="topbar-actions">
@@ -79,23 +79,117 @@
   <div id="sos-banners" aria-live="assertive"></div>
 
   <div class="sos-wrap">
-    <button id="btn-sos" class="sos" aria-label="SOS: press and hold for 3 seconds to alert your family">
-      <svg class="sos-ring" viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="36"/></svg>
-      <span>SOS</span>
+    <button id="btn-sos" class="sos" aria-label="SOS: alert your family now">
+      <span class="sos-text">SOS</span>
+      <span class="sos-sub">Tap for help</span>
     </button>
-    <span class="sos-hint">Hold 3s</span>
+  </div>
+
+  <!-- Pick a spot for a new place -->
+  <div id="place-picker" class="picker" hidden>
+    <div class="crosshair" aria-hidden="true"><svg viewBox="0 0 24 24"><path class="pin" d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8z"/><circle cx="12" cy="10" r="3.2" fill="#fff"/></svg></div>
+    <form id="form-place" class="picker-card" autocomplete="off">
+      <strong id="place-form-title">Move the map to the place</strong>
+      <div id="place-kinds" class="kinds" role="radiogroup" aria-label="Type of place"></div>
+      <div class="row2">
+        <div class="col">
+          <label for="in-place">Name</label>
+          <input id="in-place" maxlength="24" placeholder="e.g. Lola's house" required>
+        </div>
+        <div class="col narrow">
+          <label for="in-radius">Zone size</label>
+          <select id="in-radius">
+            <option value="100">100 m</option>
+            <option value="150" selected>150 m</option>
+            <option value="250">250 m</option>
+            <option value="500">500 m</option>
+          </select>
+        </div>
+      </div>
+      <fieldset class="opts">
+        <legend>Notify everyone when</legend>
+        <label class="check"><input type="checkbox" id="in-arrive" checked> Someone arrives</label>
+        <label class="check"><input type="checkbox" id="in-leave" checked> Someone leaves</label>
+      </fieldset>
+      <fieldset class="opts">
+        <legend>Watch</legend>
+        <div id="place-people" class="people"></div>
+      </fieldset>
+      <div class="picker-actions">
+        <button type="button" id="btn-place-delete" class="btn-danger-text" hidden>Remove place</button>
+        <span class="spacer"></span>
+        <button type="button" id="btn-place-cancel" class="btn-text">Cancel</button>
+        <button type="submit" class="btn-dark">Save</button>
+      </div>
+    </form>
   </div>
 
   <div class="sheet">
     <div class="handle"></div>
-    <div class="sheet-head">
-      <h2 id="circle-name">Family</h2>
-      <span id="circle-count" class="muted"></span>
+    <div class="tabs" role="tablist">
+      <button class="tab on" role="tab" aria-selected="true" data-tab="family">Family</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="places">Places</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="drives">Drives</button>
     </div>
-    <ul id="member-list" class="members"></ul>
-    <div id="sharing-off" class="notice" hidden>
-      Your location is not being shared.
-      <button id="btn-resume" class="link">Turn on</button>
+
+    <div class="panel" id="panel-family">
+      <div class="sheet-head">
+        <h2 id="circle-name">Family</h2>
+        <span id="circle-count" class="muted"></span>
+      </div>
+      <ul id="member-list" class="members"></ul>
+      <div id="sharing-off" class="notice" hidden>
+        Your location is not being shared.
+        <button id="btn-resume" class="link">Turn on</button>
+      </div>
+    </div>
+
+    <div class="panel" id="panel-places" hidden>
+      <div class="sheet-head">
+        <h2>Places</h2>
+        <button id="btn-add-place" class="chip-btn">+ Add place</button>
+      </div>
+      <p class="hint muted">Draw zones around places that matter. Wer na U? tells you when someone arrives or leaves, so you don't have to keep checking the map.</p>
+      <ul id="place-list" class="rows"></ul>
+      <h3 class="sub">Today</h3>
+      <ul id="event-list" class="rows"></ul>
+    </div>
+
+    <div class="panel" id="panel-drives" hidden>
+      <div class="sheet-head">
+        <h2>Drives</h2>
+        <span class="muted">Last 7 days</span>
+      </div>
+      <div id="drive-people" class="chips" role="radiogroup" aria-label="Whose drives"></div>
+      <div id="drive-report"></div>
+    </div>
+  </div>
+</section>
+
+<!-- SOS countdown / sent -->
+<section id="sos-overlay" class="sos-overlay" role="alertdialog" aria-modal="true" aria-labelledby="sos-title" hidden>
+  <div id="sos-count-view">
+    <p class="sos-kicker">Emergency</p>
+    <h1 id="sos-title">Sending SOS in</h1>
+    <div class="sos-count" role="timer" aria-live="assertive">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="track" cx="60" cy="60" r="52"/><circle id="sos-ring" class="val" cx="60" cy="60" r="52"/></svg>
+      <span id="sos-num">5</span>
+    </div>
+    <p class="sos-copy">Your family gets an alert with your location.</p>
+    <div class="sos-actions">
+      <button id="btn-sos-cancel" class="btn-light big">Cancel</button>
+      <button id="btn-sos-now" class="btn-ghost">Send now</button>
+    </div>
+  </div>
+  <div id="sos-sent-view" hidden>
+    <p class="sos-kicker">Emergency</p>
+    <h1>SOS sent</h1>
+    <p class="sos-copy" id="sos-sent-copy">Your family can see where you are. Stay where you are if it's safe.</p>
+    <div class="sos-actions">
+      <a class="btn-light big" href="tel:911">Call 911</a>
+      <a id="btn-sos-text" class="btn-ghost" hidden>Text my emergency contact</a>
+      <button id="btn-sos-safe" class="btn-ghost">I'm safe now, cancel SOS</button>
+      <button id="btn-sos-close" class="btn-text light">Back to map</button>
     </div>
   </div>
 </section>
@@ -117,6 +211,10 @@
     <label class="toggle-row">
       <span>Battery saver<small id="power-note" class="muted">Turns on by itself below 20% battery.</small></span>
       <input type="checkbox" id="tg-saver" role="switch">
+    </label>
+    <label class="toggle-row">
+      <span>Bluetooth nearby network<small class="muted">If your phone has no signal or GPS, family phones nearby can still spot it over Bluetooth. Your phone also helps others the same way, anonymously.</small></span>
+      <input type="checkbox" id="tg-ble" role="switch">
     </label>
     <label class="toggle-row">
       <span>Use less mobile data<small class="muted">Loads fewer map details on 4G.</small></span>
