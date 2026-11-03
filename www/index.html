@@ -199,10 +199,15 @@
   <form method="dialog" class="dialog-body">
     <h2>Settings</h2>
     <div class="invite">
-      <span class="muted">Invite code</span>
+      <span class="muted">Invite your family</span>
+      <div id="share-qr" class="share-qr" role="img" aria-label="QR code to download Wer na U?"></div>
+      <p class="muted small">Let them scan this with their phone camera to download the app.</p>
+      <span class="muted">Then they join with this code</span>
       <strong id="invite-code">------</strong>
-      <button type="button" id="btn-copy-code" class="btn-outline">Copy code</button>
-      <p class="muted small">Send this code to family members. They enter it when they open Wer na U? for the first time.</p>
+      <div class="invite-actions">
+        <button type="button" id="btn-share-app" class="btn-dark">Share app &amp; code</button>
+        <button type="button" id="btn-copy-code" class="btn-outline">Copy code</button>
+      </div>
     </div>
     <label class="toggle-row">
       <span>Share my location</span>
@@ -233,6 +238,7 @@
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="vendor/leaflet.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

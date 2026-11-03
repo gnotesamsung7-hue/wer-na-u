@@ -1,5 +1,11 @@
 # Wer na U?
 
+<p align="center"><img src="resources/playstore-icon-512.png" width="128" alt="Wer na U? app icon"></p>
+
+**Download for Android:** [wer-na-u.apk](https://github.com/gnotesamsung7-hue/wer-na-u/releases/download/latest/wer-na-u.apk) (or scan the code)
+
+<p align="center"><img src="resources/share-qr.png" width="220" alt="QR code to download Wer na U?"></p>
+
 Private family location sharing for Android: live family map, SOS panic button, invite codes.
 Built with Capacitor + Firebase Realtime Database. The APK is built by GitHub Actions, so no Android Studio is needed.
 

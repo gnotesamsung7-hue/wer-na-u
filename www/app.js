@@ -747,7 +747,30 @@ async function alertSos(sid, s) {
 }
 
 /* ---------- Settings ---------- */
-$("btn-settings").addEventListener("click", () => { renderSharing(); $("dlg-settings").showModal(); });
+$("btn-settings").addEventListener("click", () => { renderSharing(); renderShareQr(); $("dlg-settings").showModal(); });
+
+/* ---------- Share the app ---------- */
+const DOWNLOAD_URL = "https://github.com/gnotesamsung7-hue/wer-na-u/releases/download/latest/wer-na-u.apk";
+const SharePlugin = plugin("Share");
+function renderShareQr() {
+  const box = $("share-qr");
+  if (box.dataset.done || !window.qrcode) return;
+  const q = window.qrcode(0, "H"); // high error correction so the logo in the middle doesn't break it
+  q.addData(DOWNLOAD_URL);
+  q.make();
+  box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true })
+    + `<span class="qr-logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M17.46 14.61A7.9 7.9 0 1 0 4.57 11.58L8.68 23Z"/><text x="12.2" y="11.9" text-anchor="middle" class="logo-u">U?</text></svg></span>`;
+  box.dataset.done = "1";
+}
+$("btn-share-app").addEventListener("click", async () => {
+  const code = $("invite-code").textContent;
+  const text = `Join our family on Wer na U? so we know everyone's safe.\n1. Download (Android): ${DOWNLOAD_URL}\n2. Open it and choose "Join with a code": ${code}`;
+  try {
+    if (SharePlugin) await SharePlugin.share({ title: "Wer na U?", text, dialogTitle: "Invite your family" });
+    else if (navigator.share) await navigator.share({ title: "Wer na U?", text });
+    else { await navigator.clipboard.writeText(text); toast("Invite copied. Paste it in your family chat."); }
+  } catch { /* closed the share sheet */ }
+});
 $("btn-copy-code").addEventListener("click", async () => {
   const code = $("invite-code").textContent;
   try { await navigator.clipboard.writeText(code); toast("Invite code copied"); }

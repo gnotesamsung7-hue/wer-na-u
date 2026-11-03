@@ -326,3 +326,13 @@ button:focus-visible, input:focus-visible { outline: 3px solid #1F5FA8; outline-
 .member-status.ble { color: #1F5FA8; }
 .pin-dot.ble { outline: 3px dashed #1F5FA8; outline-offset: 3px; }
 .here { color: var(--safe-ink); font-size: 13px; font-weight: 600; }
+.share-qr { width: 196px; height: 196px; padding: 8px; background: #fff; border-radius: 16px; align-self: center; position: relative; }
+.share-qr svg { width: 100%; height: 100%; display: block; }
+.share-qr .qr-logo { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); border-radius: 12px; background: var(--accent); border: 4px solid #fff; display: flex; align-items: center; justify-content: center; }
+.share-qr .qr-logo svg { width: 30px; height: 30px; }
+.share-qr .qr-logo .pin { fill: #fff; }
+.share-qr .qr-logo .logo-u { fill: var(--accent); }
+.invite-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.invite { align-items: stretch; }
+.invite strong { text-align: center; }
+.toggle-row input { flex-shrink: 0; margin-left: 12px; }
