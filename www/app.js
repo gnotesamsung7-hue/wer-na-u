@@ -271,9 +271,11 @@ function listenEvents() {
     if (!first) {
       for (const [id, e] of Object.entries(next)) {
         if (S.events[id] || e.uid === S.uid) continue;
-        if (S.visible) toast(eventText(e));
+        if (e.type === "ping" && e.to !== S.uid) continue; // someone else was asked
+        if (e.type === "ping") { answerPing(e); }
+        if (S.visible) { if (e.type !== "ping") toast(eventText(e)); }
         else if (!PUSH_ENABLED && Notify) {
-          Notify.schedule({ notifications: [{ id: hashInt(id), channelId: "places", title: eventText(e), body: "Open Wer na U? to see the map." }] }).catch(() => {});
+          Notify.schedule({ notifications: [{ id: hashInt(id), channelId: e.type === "ping" ? "sos" : "places", title: eventText(e), body: e.type === "ping" ? "Tap to check in." : "Open Wer na U? to see the map." }] }).catch(() => {});
         }
       }
     }
@@ -296,6 +298,7 @@ function listenLive() {
     $("circle-name").textContent = S.circle.meta ? S.circle.meta.name : "Family";
     $("invite-code").textContent = S.circle.meta ? S.circle.meta.code : "------";
     render();
+    renderSos();
     renderPlaces();
     renderDrivePeople();
     if (!S.circle.bleKey) makeBleKey();
@@ -321,6 +324,7 @@ document.addEventListener("visibilitychange", () => {
   if (!S.cid) return;
   if (S.visible) {
     listenLive();
+    maybeOpenPending();
     applyPowerMode(); // switch tracking mode only while on screen (Android blocks it in the background)
   } else {
     stopListening();
@@ -345,6 +349,8 @@ function memberStatus(uid, loc) {
   const near = nearbyFor(uid, loc);
   if (near) return { text: `Near ${near.by === S.uid ? "your" : `${near.byName || "a family"}'s`} phone (Bluetooth), ${ago(near.ts)}`, cls: "ble" };
   if (S.found[uid]) return { text: `Seen by nearby network ${ago(S.found[uid].ts)}`, cls: "ble" };
+  const ci = lastCheckIn(uid);
+  if (ci) return { text: `Checked in: ${ci.msg}${ci.note ? ` (${ci.note})` : ""}, ${ago(ci.ts)}`, cls: "checkin" };
   if (!loc) return { text: "No location yet", cls: "" };
   if (loc.sharing === false) return { text: "Paused sharing", cls: "" };
   const age = Date.now() - (loc.ts || 0);
@@ -367,6 +373,7 @@ function render() {
     const st = memberStatus(uid, loc);
     const batt = loc && typeof loc.battery === "number" ? Math.round(loc.battery * 100) : null;
     const li = document.createElement("li");
+    li.className = "member-row";
     li.innerHTML = `
       <button class="member ${uid === S.uid ? "is-me" : ""}">
         <span class="avatar" style="background:${esc(m.color || PALETTE[0])}">${esc(initials(m.name))}</span>
@@ -375,8 +382,10 @@ function render() {
           <span class="member-status ${st.cls}">${esc(st.text)}</span>
         </span>
         <span class="member-meta">${batt !== null ? `<span class="${batt <= 15 && !loc.charging ? "low" : ""}">${batt}%${loc.charging ? " charging" : ""}</span><br>` : ""}${loc ? ago(loc.ts) : ""}</span>
-      </button>`;
-    li.querySelector("button").addEventListener("click", () => {
+      </button>${uid !== S.uid ? `<button class="ping-btn" aria-label="Ask ${esc(m.name)} to check in">Wer na U?</button>` : ""}`;
+    const ping = li.querySelector(".ping-btn");
+    if (ping) ping.addEventListener("click", () => askToCheckIn(uid, m.name));
+    li.querySelector(".member").addEventListener("click", () => {
       const near = nearbyFor(uid, loc);
       const stale = !loc || !loc.ts || Date.now() - loc.ts > 30 * 60_000;
       if (near) flyTo([near.lat, near.lng], 17);
@@ -667,7 +676,9 @@ async function fireSos() {
 const AppPlugin = plugin("App");
 function handleUrl(url) { if (url && url.startsWith("wernau://sos")) S.pendingOpen = "sos"; maybeOpenPending(); }
 function maybeOpenPending() {
-  if (S.pendingOpen === "sos" && S.cid && !$("screen-app").hidden) { S.pendingOpen = null; openSosCountdown(); }
+  if (!S.cid || $("screen-app").hidden) return;
+  if (S.pendingOpen === "sos") { S.pendingOpen = null; openSosCountdown(); }
+  if (S.pendingOpen === "checkin") { S.pendingOpen = null; openCheckIn(S.pendingPing); }
 }
 if (AppPlugin) {
   AppPlugin.getLaunchUrl().then((r) => r && handleUrl(r.url)).catch(() => {});
@@ -706,7 +717,7 @@ function renderSos() {
     div.className = "banner" + (mine ? " mine" : "");
     div.innerHTML = mine
       ? `<div class="banner-text"><strong>${s.type === "crash" ? "Crash alert sent" : "Your SOS is on"}</strong><span>Your family can see your location.</span></div><button>Cancel SOS</button>`
-      : `<div class="banner-text"><strong>${esc(s.name)} ${s.type === "crash" ? "may have crashed" : "needs help"}</strong><span>${s.type === "crash" ? "Hard impact, no response" : "SOS sent"} ${ago(s.ts)}</span></div><button>Show on map</button>`;
+      : `<div class="banner-text"><strong>${esc(s.name)} ${s.type === "crash" ? "may have crashed" : "needs help"}</strong><span>${s.type === "crash" ? "Hard impact, no response" : "SOS sent"} ${ago(s.ts)}</span></div><div class="banner-btns"><button>Show on map</button>${S.circle && S.circle.medical && S.circle.medical[s.uid] ? `<button class="med">Emergency info</button>` : ""}</div>`;
     div.querySelector("button").addEventListener("click", () => {
       if (mine) return cancelSos(sid);
       const loc = S.locations[s.uid];
@@ -714,6 +725,8 @@ function renderSos() {
       if (pos) flyTo(pos, 17);
       else toast(`No location from ${s.name} yet.`);
     });
+    const med = div.querySelector(".med");
+    if (med) med.addEventListener("click", () => showMedical(s.uid));
     box.appendChild(div);
 
     if (!mine && !notified.has(sid)) {
@@ -800,11 +813,12 @@ async function setupPush() {
     await Push.addListener("pushNotificationReceived", (n) => {
       // App is open: show it inside the app instead of the notification tray.
       const d = n.data || {};
-      if (d.kind === "place") toast(n.title);
+      if (d.kind === "place" || d.kind === "info") toast(n.title);
     });
     await Push.addListener("pushNotificationActionPerformed", (a) => {
       const d = (a.notification && a.notification.data) || {};
       if (d.kind === "place") switchTab("places");
+      if (d.kind === "ping") { S.pendingOpen = "checkin"; S.pendingPing = d.fromName || ""; maybeOpenPending(); }
       if (d.kind === "sos" && d.lat) setTimeout(() => flyTo([+d.lat, +d.lng], 17), 600);
     });
     const perm = await Push.requestPermissions();
@@ -983,7 +997,11 @@ $("form-place").addEventListener("submit", async (e) => {
 });
 
 function eventText(e) {
-  return `${e.name || "Someone"} ${e.type === "arrive" ? "arrived at" : "left"} ${e.place || "a place"}`;
+  const n = e.name || "Someone";
+  if (e.type === "checkin") return `${n} checked in: ${e.msg}${e.note ? ` (${e.note})` : ""}`;
+  if (e.type === "ping") return e.to === S.uid ? `${n} is asking: Wer na U?` : `${n} asked ${e.toName || "someone"} to check in`;
+  if (e.type === "battery") return `${n}'s phone battery is low (${Math.round((e.level || 0) * 100)}%)`;
+  return `${n} ${e.type === "arrive" ? "arrived at" : "left"} ${e.place || "a place"}`;
 }
 function renderEvents() {
   const list = $("event-list");
@@ -1116,3 +1134,87 @@ $("tg-ble").addEventListener("change", async (e) => {
   }
   toast(e.target.checked ? "Bluetooth nearby network on" : "Bluetooth nearby network off");
 });
+
+/* ---------- Check in & "Wer na U?" requests ---------- */
+let checkMsg = "I'm OK";
+document.querySelectorAll(".quick-btn").forEach((b) => b.addEventListener("click", () => {
+  checkMsg = b.dataset.msg;
+  document.querySelectorAll(".quick-btn").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); });
+}));
+$("btn-checkin").addEventListener("click", () => openCheckIn(""));
+
+function openCheckIn(askedBy) {
+  $("checkin-title").textContent = askedBy ? `${askedBy} is asking: Wer na U?` : "Check in";
+  $("checkin-sub").textContent = askedBy ? "Reply with one tap. Your location is included." : "Let your family know how you are. Your location is included.";
+  $("in-checkin-note").value = "";
+  if (!$("dlg-checkin").open) $("dlg-checkin").showModal();
+}
+
+$("btn-checkin-send").addEventListener("click", async () => {
+  const fix = S.lastFix;
+  const e = { uid: S.uid, name: S.profile.name, type: "checkin", msg: checkMsg, ts: serverTimestamp() };
+  const note = $("in-checkin-note").value.trim();
+  if (note) e.note = note;
+  if (fix) { e.lat = fix.latitude; e.lng = fix.longitude; writeLocation(fix); }
+  push(ref(db, `events/${S.cid}`), e).catch((err) => console.error(err)); // queued if offline
+  $("dlg-checkin").close();
+  toast(S.online ? "Check-in sent to your family" : "Check-in will send when you're back online");
+});
+
+function lastCheckIn(uid) {
+  let best = null;
+  for (const e of Object.values(S.events)) {
+    if (e.type === "checkin" && e.uid === uid && (!best || e.ts > best.ts)) best = e;
+  }
+  return best && Date.now() - best.ts < 60 * 60_000 ? best : null;
+}
+
+const lastPing = {};
+async function askToCheckIn(uid, name) {
+  if (lastPing[uid] && Date.now() - lastPing[uid] < 60_000) { toast(`You just asked ${name}. Give them a minute.`); return; }
+  lastPing[uid] = Date.now();
+  try {
+    await push(ref(db, `events/${S.cid}`), { uid: S.uid, name: S.profile.name, type: "ping", to: uid, toName: name, ts: serverTimestamp() });
+    toast(`Asked ${name}: Wer na U?`);
+  } catch (e) { console.error(e); toast("Couldn't send. Check your internet."); }
+}
+
+// Someone asked me: send a fresh location right away, then let me reply.
+function answerPing(e) {
+  if (S.lastFix) writeLocation(S.lastFix);
+  if (Haptics) Haptics.vibrate({ duration: 500 }).catch(() => {});
+  if (S.visible) openCheckIn(e.name);
+  else { S.pendingOpen = "checkin"; S.pendingPing = e.name; }
+}
+
+/* ---------- Emergency info ---------- */
+const MED_FIELDS = [["blood", "md-blood", "Blood type"], ["allergies", "md-allergies", "Allergies"], ["meds", "md-meds", "Medicines"],
+  ["conditions", "md-conditions", "Conditions"], ["contact", "md-contact", "Emergency contact"], ["contactNum", "md-contact-num", "Contact number"], ["notes", "md-notes", "Notes"]];
+
+$("btn-medical").addEventListener("click", () => {
+  const mine = (S.circle && S.circle.medical && S.circle.medical[S.uid]) || {};
+  for (const [k, id] of MED_FIELDS) $(id).value = mine[k] || "";
+  $("dlg-medical").showModal();
+});
+$("btn-medical-save").addEventListener("click", async () => {
+  const data = {};
+  for (const [k, id] of MED_FIELDS) { const v = $(id).value.trim(); if (v) data[k] = v; }
+  try {
+    await set(ref(db, `circles/${S.cid}/medical/${S.uid}`), Object.keys(data).length ? data : null);
+    $("dlg-medical").close();
+    toast("Emergency info saved");
+  } catch (e) { console.error(e); toast("Couldn't save. Check your internet."); }
+});
+
+function showMedical(uid) {
+  const m = S.circle.medical && S.circle.medical[uid];
+  if (!m) return;
+  const name = S.circle.members[uid] ? S.circle.members[uid].name : "";
+  $("medview-title").textContent = `${name}'s emergency info`;
+  $("medview-list").innerHTML = MED_FIELDS.filter(([k]) => m[k] && k !== "contactNum")
+    .map(([k, , label]) => `<dt>${label}</dt><dd>${esc(m[k])}${k === "contact" && m.contactNum ? `, ${esc(m.contactNum)}` : ""}</dd>`).join("");
+  const call = $("medview-call");
+  if (m.contactNum) { call.href = `tel:${m.contactNum.replace(/[^\d+]/g, "")}`; call.textContent = `Call ${m.contact || "emergency contact"}`; call.hidden = false; }
+  else call.hidden = true;
+  $("dlg-medview").showModal();
+}

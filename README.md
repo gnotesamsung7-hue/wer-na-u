@@ -53,6 +53,10 @@ Needs the Firebase **Blaze** (pay-as-you-go) plan because it uses Cloud Function
 - Push notifications for SOS, crash alerts and place alerts, even when the app is closed (after step 4)
 - Geofences: zones for Home, School, Soccer practice, Work or any place, each with its own size, arrive/leave choice and who to watch; "Here now" shows who's inside
 - One-touch SOS: big red button, 5-second cancel window, then Call 911 / text your emergency contact. Also an SOS button on the always-on notification (works with the app closed) and an "SOS" shortcut when you long-press the app icon
+- Check in: one tap from the top bar ("I'm OK", "I've arrived", "On my way", "Pick me up"…) with your location
+- "Wer na U?" button next to each family member: asks them to check in; their phone sends a fresh location right away and opens a one-tap reply
+- Low battery alert: the family is told once when someone's phone drops to 15%
+- Emergency info (Settings): blood type, allergies, medicines, conditions and an emergency contact, shown to the family on an SOS or crash alert with a call button
 - Bluetooth nearby network (Settings): phones broadcast a rotating anonymous Bluetooth ID; family phones nearby report where they saw a member's phone, and other Wer na U? phones leave rough anonymous sightings the family can look up. Tap a family member whose location is old to search it
 - New app icon, notification icon and splash screen (`resources/`; regenerate with `resources/make-icons.py`)
 - Live family map (OpenStreetMap), with name, speed while moving, battery, and last update

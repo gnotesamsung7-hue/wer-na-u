@@ -336,3 +336,22 @@ button:focus-visible, input:focus-visible { outline: 3px solid #1F5FA8; outline-
 .invite { align-items: stretch; }
 .invite strong { text-align: center; }
 .toggle-row input { flex-shrink: 0; margin-left: 12px; }
+
+/* Check-in, ping, emergency info */
+.quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.quick-btn { min-height: 48px; border-radius: 14px; border: 2px solid var(--line); background: var(--white); color: var(--ink); font-weight: 600; font-size: 15px; }
+.quick-btn.on { border-color: var(--safe); background: #E2F0EF; color: var(--safe-ink); }
+.text-in { height: 48px; border-radius: 12px; border: 2px solid var(--line); padding: 0 12px; font: 500 16px var(--body); color: var(--ink); background: var(--white); }
+.dialog-body label.small { font-weight: 600; margin-bottom: -10px; }
+.member-row { display: flex; align-items: center; gap: 4px; }
+.member-row .member { flex: 1; min-width: 0; }
+.ping-btn { flex-shrink: 0; min-height: 40px; border-radius: 20px; border: 2px solid var(--accent); background: var(--white); color: var(--accent-ink); font-weight: 700; font-size: 13px; padding: 0 10px; margin-right: 6px; }
+.member-status.checkin { color: var(--safe-ink); font-weight: 600; }
+.medlist { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 15px; }
+.medlist dt { color: var(--muted); font-weight: 600; }
+.medlist dd { margin: 0; }
+.linkbtn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.banner .banner-btns { display: flex; flex-direction: column; gap: 6px; }
+.dialog { max-height: 90vh; }
+.dialog-body { overflow-y: auto; }
+.member-status { display: block; } .member-main { overflow: hidden; }

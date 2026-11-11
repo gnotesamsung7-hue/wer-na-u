@@ -30,6 +30,11 @@
         },
         "bleKey": {
           ".write": "auth != null && !data.exists() && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
+        },
+        "medical": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('circles').child($cid).child('members').child(auth.uid).exists()"
+          }
         }
       }
     },

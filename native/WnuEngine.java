@@ -173,8 +173,28 @@ final class WnuEngine {
         return b != null && b[0] <= LOW_BATTERY && b[1] == 0f;
     }
 
+    // Tells the family once when this phone drops to 15% (and isn't charging); resets after charging.
+    private static void checkBattery(Context c, JSONObject cfg, float[] b) {
+        if (b == null) return;
+        SharedPreferences p = c.getSharedPreferences("wnu_state", Context.MODE_PRIVATE);
+        boolean alerted = p.getBoolean("batteryAlerted", false);
+        if (b[1] == 1f || b[0] > 0.30f) { if (alerted) p.edit().putBoolean("batteryAlerted", false).apply(); return; }
+        if (b[0] > 0.15f || alerted) return;
+        p.edit().putBoolean("batteryAlerted", true).apply();
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("uid", cfg.getString("uid"));
+            ev.put("name", cfg.optString("name", ""));
+            ev.put("type", "battery");
+            ev.put("level", Math.round(b[0] * 100) / 100.0);
+            ev.put("ts", serverTime());
+            post(cfg, "events/" + cfg.getString("cid"), ev);
+        } catch (Exception ignore) {}
+    }
+
     private static void upload(Context c, JSONObject cfg, Location loc, float speed, boolean saver) {
         final float[] b = battery(c);
+        checkBattery(c, cfg, b);
         NET.execute(() -> {
             try {
                 String token = token(cfg);

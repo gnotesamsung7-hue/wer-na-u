@@ -70,6 +70,7 @@
       <span>Wer na U?</span>
     </div>
     <div class="topbar-actions">
+      <button id="btn-checkin" class="round" aria-label="Check in with your family"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><path d="M9 10l2 2 4-4"/></svg></button>
       <button id="btn-recenter" class="round" aria-label="Show everyone"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
       <button id="btn-settings" class="round" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
@@ -194,6 +195,63 @@
   </div>
 </section>
 
+<!-- Check in -->
+<dialog id="dlg-checkin" class="dialog">
+  <form method="dialog" class="dialog-body" id="form-checkin">
+    <h2 id="checkin-title">Check in</h2>
+    <p class="muted small" id="checkin-sub">Let your family know how you are. Your location is included.</p>
+    <div class="quick" role="radiogroup" aria-label="Message">
+      <button type="button" class="quick-btn on" data-msg="I'm OK">I'm OK</button>
+      <button type="button" class="quick-btn" data-msg="I've arrived">I've arrived</button>
+      <button type="button" class="quick-btn" data-msg="On my way">On my way</button>
+      <button type="button" class="quick-btn" data-msg="Running late">Running late</button>
+      <button type="button" class="quick-btn" data-msg="Please pick me up">Pick me up</button>
+      <button type="button" class="quick-btn" data-msg="Call me when you can">Call me</button>
+    </div>
+    <label for="in-checkin-note" class="small muted">Add a note (optional)</label>
+    <input id="in-checkin-note" maxlength="80" class="text-in" placeholder="e.g. at the 2nd floor food court">
+    <div class="picker-actions">
+      <button value="cancel" class="btn-text">Cancel</button>
+      <button type="button" id="btn-checkin-send" class="btn-dark">Send check-in</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Emergency info (edit) -->
+<dialog id="dlg-medical" class="dialog">
+  <form method="dialog" class="dialog-body" id="form-medical" autocomplete="off">
+    <h2>My emergency info</h2>
+    <p class="muted small">Only your family circle can see this. It shows up for them if you send an SOS or a crash alert.</p>
+    <label class="small" for="md-blood">Blood type</label>
+    <select id="md-blood" class="text-in"><option value="">Not set</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select>
+    <label class="small" for="md-allergies">Allergies</label>
+    <input id="md-allergies" class="text-in" maxlength="120" placeholder="e.g. penicillin, shrimp">
+    <label class="small" for="md-meds">Medicines I take</label>
+    <input id="md-meds" class="text-in" maxlength="120">
+    <label class="small" for="md-conditions">Conditions doctors should know</label>
+    <input id="md-conditions" class="text-in" maxlength="120" placeholder="e.g. asthma">
+    <label class="small" for="md-contact">Emergency contact</label>
+    <input id="md-contact" class="text-in" maxlength="60" placeholder="Name">
+    <input id="md-contact-num" class="text-in" type="tel" inputmode="tel" maxlength="20" placeholder="Phone number">
+    <label class="small" for="md-notes">Other notes</label>
+    <input id="md-notes" class="text-in" maxlength="160" placeholder="e.g. doctor, HMO card number">
+    <div class="picker-actions">
+      <button value="cancel" class="btn-text">Cancel</button>
+      <button type="button" id="btn-medical-save" class="btn-dark">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Emergency info (view) -->
+<dialog id="dlg-medview" class="dialog">
+  <form method="dialog" class="dialog-body">
+    <h2 id="medview-title">Emergency info</h2>
+    <dl id="medview-list" class="medlist"></dl>
+    <a id="medview-call" class="btn-dark linkbtn" hidden>Call</a>
+    <button class="btn-outline" value="close">Close</button>
+  </form>
+</dialog>
+
 <!-- Settings -->
 <dialog id="dlg-settings" class="dialog">
   <form method="dialog" class="dialog-body">
@@ -209,6 +267,7 @@
         <button type="button" id="btn-copy-code" class="btn-outline">Copy code</button>
       </div>
     </div>
+    <button type="button" id="btn-medical" class="btn-outline">My emergency info</button>
     <label class="toggle-row">
       <span>Share my location</span>
       <input type="checkbox" id="tg-sharing" role="switch">
