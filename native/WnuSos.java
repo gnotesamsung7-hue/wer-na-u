@@ -91,6 +91,13 @@ final class WnuSos {
             if (fix != null) { sos.put("lat", fix.getLatitude()); sos.put("lng", fix.getLongitude()); }
             sos.put("ts", WnuEngine.serverTime());
             WnuEngine.post(cfg, "sos/" + cfg.getString("cid"), sos);
+            JSONObject r = WnuOffline.help(c, cfg, fix, "sos");
+            if (r.optBoolean("offline")) {
+                show(c, "No internet: SOS will send when signal returns",
+                        (r.optBoolean("sms") ? "A text with your location was sent to your emergency number. " : "")
+                        + (r.optBoolean("ble") ? "Wer na U? phones nearby will pass it on over Bluetooth." : ""), false);
+                return;
+            }
         } catch (Exception ignore) {}
         show(c, "SOS sent to your family", "They can see where you are. Open Wer na U? to cancel it or call 911.", false);
     }

@@ -17,6 +17,7 @@
   <div class="logo-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin" d="M17.46 14.61A7.9 7.9 0 1 0 4.57 11.58L8.68 23Z"/><text x="12.2" y="11.9" text-anchor="middle" class="logo-u">U?</text></svg></div>
   <h1 class="wordmark-big">Wer na U?</h1>
   <p id="loading-msg">Connecting…</p>
+  <p class="app-version"></p>
 </section>
 
 <!-- Welcome / onboarding -->
@@ -47,6 +48,7 @@
     <p id="onboard-error" class="form-error" role="alert"></p>
     <button id="btn-onboard" class="btn-light" type="submit">Create circle</button>
     <p class="fineprint">Only people you invite can see your location.</p>
+    <p class="fineprint app-version"></p>
   </form>
 </section>
 
@@ -71,6 +73,7 @@
     </div>
     <div class="topbar-actions">
       <button id="btn-checkin" class="round" aria-label="Check in with your family"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><path d="M9 10l2 2 4-4"/></svg></button>
+      <button id="btn-finder" class="round" aria-label="Find family nearby over Bluetooth"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2z"/><path d="M8.5 15.5a5 5 0 0 1 7 0M5.5 12.5a9 9 0 0 1 13 0M2.5 9.5a13 13 0 0 1 19 0"/></svg></button>
       <button id="btn-recenter" class="round" aria-label="Show everyone"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
       <button id="btn-settings" class="round" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
@@ -252,10 +255,21 @@
   </form>
 </dialog>
 
+<!-- Bluetooth finder -->
+<dialog id="dlg-finder" class="dialog">
+  <form method="dialog" class="dialog-body">
+    <h2>Find family nearby</h2>
+    <p class="muted small">Works without internet, using Bluetooth. Walk slowly and watch the bars: more bars means closer. It shows distance, not direction.</p>
+    <div id="finder-list" aria-live="polite"></div>
+    <button class="btn-dark" value="close">Done</button>
+  </form>
+</dialog>
+
 <!-- Settings -->
 <dialog id="dlg-settings" class="dialog">
   <form method="dialog" class="dialog-body">
     <h2>Settings</h2>
+    <p class="muted small app-version"></p>
     <div class="invite">
       <span class="muted">Invite your family</span>
       <div id="share-qr" class="share-qr" role="img" aria-label="QR code to download Wer na U?"></div>
@@ -287,7 +301,7 @@
     <div class="field">
       <label for="in-sms">Emergency text number</label>
       <input id="in-sms" type="tel" inputmode="tel" placeholder="e.g. 0917 123 4567">
-      <small class="muted">If there's no internet when you press SOS, you can text this number your location instead.</small>
+      <small class="muted">If there's no internet when you send an SOS, Wer na U? texts this number your location by itself (regular SMS, normal text charges). Allow "Send SMS" when asked.</small>
     </div>
     <button type="button" id="btn-leave" class="btn-danger-text">Leave this family circle</button>
     <button class="btn-dark" value="close">Done</button>

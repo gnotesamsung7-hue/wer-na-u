@@ -13,7 +13,11 @@ package com.equimaps.capacitor_background_geolocation;
 //     (roughly 10 to 50 m) of another family phone.
 //   - anyone else's ID: it can anonymously drop a rough (about 100 m) location under that ID.
 //     Only that person's family can work out which IDs are theirs and look them up.
-// Broadcast payload (manufacturer data, test company ID 0xFFFF): "WN", version 1, 16-byte ID.
+// Broadcast payload (manufacturer data, test company ID 0xFFFF): "WN", a flag byte, 16-byte ID.
+// Flag 1 = normal, 2 = this phone sent an SOS but has no internet: any Wer na U? phone that hears it
+// and has internet passes the SOS on (family phones directly, other people's phones through the
+// cloud function that matches the ID to its family).
+// The finder screen reads the signal strength of family phones heard here (no internet needed).
 
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
@@ -51,6 +55,12 @@ final class WnuBle {
     private static final byte[] PREFIX = { 'W', 'N', 1 };
     private static final long EPOCH_MS = 15 * 60_000L;
     private static final long REPORT_EVERY_MS = 10 * 60_000L;
+    private static final long SOS_RELAY_EVERY_MS = 2 * 60_000L;
+    private static final byte FLAG_SOS = 2;
+
+    private static volatile long sosUntil;
+    private static volatile boolean advertisedSos, finder;
+    private static final Map<String, double[]> heard = Collections.synchronizedMap(new HashMap<>()); // uid -> {smoothed rssi, last seen}
 
     private static boolean advertising, scanning;
     private static long advertisedEpoch = -1;
@@ -93,7 +103,7 @@ final class WnuBle {
         if (!want || adapter == null || !adapter.isEnabled()) { stop(); return; }
 
         long epoch = System.currentTimeMillis() / EPOCH_MS;
-        if (!advertising || epoch != advertisedEpoch) startAdvertising(adapter, config, epoch);
+        if (!advertising || epoch != advertisedEpoch || advertisedSos != sosOn()) startAdvertising(adapter, config, epoch);
         if (!scanning) startScanning(adapter);
         refreshFamilyTokens(config, epoch);
     }
@@ -104,6 +114,54 @@ final class WnuBle {
         advertising = false;
         scanning = false;
         advertisedEpoch = -1;
+    }
+
+    /* ---------- SOS without internet ---------- */
+
+    static boolean startSos(Context c, long untilMs) {
+        sosUntil = untilMs;
+        JSONObject config = WnuEngine.config(c);
+        if (config == null) return false;
+        sync(c, config);
+        return advertising && advertisedSos;
+    }
+
+    static void stopSos(Context c) {
+        sosUntil = 0;
+        JSONObject config = WnuEngine.config(c);
+        if (config != null) sync(c, config);
+    }
+
+    private static boolean sosOn() { return System.currentTimeMillis() < sosUntil; }
+
+    /* ---------- finder (family phones in Bluetooth range) ---------- */
+
+    static void setFinder(Context c, boolean on) {
+        finder = on;
+        try { if (scanner != null && scanning) scanner.stopScan(SCAN); } catch (Exception ignore) {}
+        scanning = false;
+        JSONObject config = WnuEngine.config(c);
+        if (config != null) sync(c, config);
+    }
+
+    static boolean listening() { return scanning; }
+
+    // uid -> {"rssi": smoothed signal, "ago": ms since last heard}
+    static JSONObject nearby() {
+        JSONObject out = new JSONObject();
+        long now = System.currentTimeMillis();
+        synchronized (heard) {
+            for (Map.Entry<String, double[]> e : heard.entrySet()) {
+                if (now - e.getValue()[1] > 60_000) continue;
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("rssi", Math.round(e.getValue()[0]));
+                    o.put("ago", now - (long) e.getValue()[1]);
+                    out.put(e.getKey(), o);
+                } catch (Exception ignore) {}
+            }
+        }
+        return out;
     }
 
     private static BluetoothAdapter adapter(Context c) {
@@ -125,6 +183,8 @@ final class WnuBle {
             byte[] token = token(config.getString("bleKey"), config.getString("uid"), epoch);
             byte[] payload = new byte[PREFIX.length + token.length];
             System.arraycopy(PREFIX, 0, payload, 0, PREFIX.length);
+            boolean sos = sosOn();
+            if (sos) payload[2] = FLAG_SOS;
             System.arraycopy(token, 0, payload, PREFIX.length, token.length);
             AdvertiseSettings settings = new AdvertiseSettings.Builder()
                     .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)   // about once a second
@@ -139,6 +199,7 @@ final class WnuBle {
             advertiser.startAdvertising(settings, data, ADVERTISE);
             advertising = true;
             advertisedEpoch = epoch;
+            advertisedSos = sos;
         } catch (Exception e) {
             advertising = false;
         }
@@ -156,11 +217,11 @@ final class WnuBle {
         try {
             scanner = adapter.getBluetoothLeScanner();
             if (scanner == null) return;
-            byte[] mask = new byte[] { (byte) 0xFF, (byte) 0xFF, (byte) 0xFF };
+            byte[] mask = new byte[] { (byte) 0xFF, (byte) 0xFF, 0 }; // any flag
             List<ScanFilter> filters = new ArrayList<>();
             filters.add(new ScanFilter.Builder().setManufacturerData(COMPANY_ID, PREFIX, mask).build());
             ScanSettings settings = new ScanSettings.Builder()
-                    .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                    .setScanMode(finder ? ScanSettings.SCAN_MODE_LOW_LATENCY : ScanSettings.SCAN_MODE_LOW_POWER)
                     .setReportDelay(0)
                     .build();
             scanner.startScan(filters, settings, SCAN);
@@ -179,16 +240,42 @@ final class WnuBle {
             StringBuilder hex = new StringBuilder();
             for (int i = PREFIX.length; i < PREFIX.length + 16; i++) hex.append(String.format("%02x", d[i]));
             String tok = hex.toString();
-
+            boolean sos = d[2] == FLAG_SOS;
             long now = System.currentTimeMillis();
-            Long last = lastReported.get(tok);
-            if (last != null && now - last < REPORT_EVERY_MS) return;
+            String member = familyTokens.get(tok);
+
+            // Remember how strong each family phone's signal is, for the finder (works offline).
+            if (member != null && !member.equals(c.optString("uid"))) {
+                synchronized (heard) {
+                    double[] h = heard.get(member);
+                    double rssi = r.getRssi();
+                    if (h == null || now - h[1] > 10_000) heard.put(member, new double[] { rssi, now });
+                    else { h[0] = h[0] * 0.7 + rssi * 0.3; h[1] = now; }
+                }
+            }
+
+            String key = (sos ? "sos:" : "") + tok;
+            Long last = lastReported.get(key);
+            if (last != null && now - last < (sos ? SOS_RELAY_EVERY_MS : REPORT_EVERY_MS)) return;
             Location here = WnuEngine.lastFix();
             if (here == null || now - here.getTime() > 30 * 60_000L) return; // we don't know where we are either
-            lastReported.put(tok, now);
+            lastReported.put(key, now);
             if (lastReported.size() > 500) lastReported.clear();
 
-            String member = familyTokens.get(tok);
+            if (member != null && sos && !member.equals(c.optString("uid"))) {
+                // A family member's phone is asking for help and has no internet: send their SOS for them.
+                JSONObject s = new JSONObject();
+                s.put("uid", member);
+                s.put("name", c.optJSONObject("names") != null ? c.optJSONObject("names").optString(member, "") : "");
+                s.put("type", "sos");
+                s.put("active", true);
+                s.put("relayed", true);
+                s.put("relayedBy", c.optString("name", ""));
+                s.put("lat", here.getLatitude());
+                s.put("lng", here.getLongitude());
+                s.put("ts", WnuEngine.serverTime());
+                WnuEngine.put(c, "sos/" + c.getString("cid") + "/ble_" + member + "_" + tok.substring(0, 8), s);
+            }
             if (member != null) {
                 if (member.equals(c.optString("uid"))) return;
                 JSONObject seen = new JSONObject();
@@ -201,9 +288,12 @@ final class WnuBle {
                 WnuEngine.put(c, "nearby/" + c.getString("cid") + "/" + member, seen);
             } else if (c.optBoolean("relay", true)) {
                 // A stranger's phone: leave a rough, anonymous location under their rotating ID.
+                // For an SOS, a closer location (about 10 m) helps the family find them.
+                double round = sos ? 10000 : 1000;
                 JSONObject s = new JSONObject();
-                s.put("lat", Math.round(here.getLatitude() * 1000) / 1000.0);
-                s.put("lng", Math.round(here.getLongitude() * 1000) / 1000.0);
+                s.put("lat", Math.round(here.getLatitude() * round) / round);
+                s.put("lng", Math.round(here.getLongitude() * round) / round);
+                if (sos) s.put("sos", true);
                 s.put("ts", WnuEngine.serverTime());
                 WnuEngine.post(c, "sightings/" + tok, s);
             }

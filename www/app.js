@@ -19,6 +19,8 @@ const Prefs = plugin("Preferences");
 const Push = PUSH_ENABLED ? plugin("PushNotifications") : null;
 const SPEED_LIMIT_KMH = 80;
 
+const VERSION = "1.5.0";
+
 /* ---------- Settings ---------- */
 // Two power modes. The native plugin is patched (scripts/patch-plugin.js) so that a
 // distanceFilter of 100 m or more switches the phone to low-power Wi-Fi/cell location.
@@ -94,6 +96,8 @@ function makeCode() {
 }
 
 /* ---------- Firebase ---------- */
+document.querySelectorAll(".app-version").forEach((n) => (n.textContent = `Version ${VERSION}`));
+
 if (firebaseConfig.apiKey.startsWith("PASTE")) {
   $("loading-msg").textContent = "Add your Firebase settings in www/firebase-config.js, then rebuild.";
   throw new Error("Firebase config missing");
@@ -469,6 +473,8 @@ async function writeNativeConfig(sharing) {
     ble: store.get("ble") === "on",
     relay: true,
     bleKey: (S.circle && S.circle.bleKey) || "",
+    smsNumber: store.get("sms") || "",
+    names: S.circle && S.circle.members ? Object.fromEntries(Object.entries(S.circle.members).map(([u, m]) => [u, m.name || ""])) : {},
     members: S.circle && S.circle.members ? Object.keys(S.circle.members) : [],
   };
   try { await Prefs.set({ key: "wnu_cfg", value: JSON.stringify(cfg) }); } catch (e) { console.warn(e); }
@@ -604,7 +610,12 @@ function renderPower() {
 }
 $("tg-saver").addEventListener("change", (e) => { store.set("saver", e.target.checked ? "on" : "off"); applyPowerMode(); });
 $("tg-data").addEventListener("change", (e) => { store.set("data", e.target.checked ? "on" : "off"); applyDataSaver(); });
-$("in-sms").addEventListener("change", (e) => store.set("sms", e.target.value.replace(/[^\d+]/g, "")));
+$("in-sms").addEventListener("change", async (e) => {
+  store.set("sms", e.target.value.replace(/[^\d+]/g, ""));
+  if (store.get("sharing") === "on") writeNativeConfig(true);
+  // Lets Wer na U? text this number by itself when there's no internet.
+  if (store.get("sms") && BG && BG.wnuAskSms) BG.wnuAskSms().catch(() => {});
+});
 $("btn-resume").addEventListener("click", () => startSharing());
 $("tg-sharing").addEventListener("change", (e) => (e.target.checked ? startSharing() : stopSharing()));
 
@@ -641,6 +652,7 @@ $("btn-sos-cancel").addEventListener("click", () => { closeSosOverlay(); toast("
 $("btn-sos-now").addEventListener("click", () => { clearInterval(sosTimer); sosTimer = null; fireSos(); });
 $("btn-sos-close").addEventListener("click", closeSosOverlay);
 $("btn-sos-safe").addEventListener("click", async () => {
+  if (BG && BG.wnuSosStop) BG.wnuSosStop().catch(() => {}); // stop the Bluetooth SOS signal
   const mine = Object.entries(S.sos).filter(([, x]) => x.uid === S.uid && x.active);
   for (const [sid] of mine) await cancelSos(sid);
   closeSosOverlay();
@@ -669,6 +681,19 @@ async function fireSos() {
   $("sos-sent-copy").textContent = S.online
     ? "Your family can see where you are. Stay where you are if it's safe."
     : "No internet right now. Your SOS will send by itself when signal returns. You can also call or text for help.";
+  // No internet? The phone texts your emergency number and asks nearby Wer na U? phones to pass it on.
+  if (BG && BG.wnuOfflineSos) {
+    try {
+      const r = await BG.wnuOfflineSos(fix ? { lat: fix.latitude, lng: fix.longitude, kind: "sos" } : { kind: "sos" });
+      if (r && r.offline) {
+        const done = [];
+        if (r.sms) done.push(`A text with your location was sent to ${store.get("sms")}.`);
+        if (r.ble) done.push("Wer na U? phones nearby will pass your SOS on over Bluetooth.");
+        $("sos-sent-copy").textContent = `No internet right now. ${done.join(" ")} Your SOS also sends by itself when signal returns.`;
+        if (r.sms) text.hidden = true;
+      }
+    } catch (e) { console.warn(e); }
+  }
   try { await sent; } catch (e) { console.error(e); }
 }
 
@@ -709,15 +734,25 @@ function renderSos() {
   const box = $("sos-banners");
   box.querySelectorAll(".banner:not(.keep)").forEach((n) => n.remove());
   const notified = new Set(JSON.parse(store.get("notified") || "[]"));
-  const active = Object.entries(S.sos).filter(([, s]) => s.active && Date.now() - (s.ts || 0) < SOS_WINDOW_MS);
+  let active = Object.entries(S.sos).filter(([, s]) => s.active && Date.now() - (s.ts || 0) < SOS_WINDOW_MS);
+  // An SOS passed on over Bluetooth can arrive more than once: show one banner per person.
+  const direct = new Set(active.filter(([sid]) => !sid.startsWith("ble_")).map(([, s]) => s.uid));
+  const seenRelay = new Set();
+  active = active.filter(([sid, s]) => {
+    if (!sid.startsWith("ble_")) return true;
+    if (direct.has(s.uid) || seenRelay.has(s.uid)) return false;
+    seenRelay.add(s.uid);
+    return true;
+  });
 
-  for (const [sid, s] of active) {
+  for (const [sid, s0] of active) {
+    const s = { ...s0, name: s0.name || (S.circle && S.circle.members && S.circle.members[s0.uid] ? S.circle.members[s0.uid].name : "Someone") };
     const mine = s.uid === S.uid;
     const div = document.createElement("div");
     div.className = "banner" + (mine ? " mine" : "");
     div.innerHTML = mine
       ? `<div class="banner-text"><strong>${s.type === "crash" ? "Crash alert sent" : "Your SOS is on"}</strong><span>Your family can see your location.</span></div><button>Cancel SOS</button>`
-      : `<div class="banner-text"><strong>${esc(s.name)} ${s.type === "crash" ? "may have crashed" : "needs help"}</strong><span>${s.type === "crash" ? "Hard impact, no response" : "SOS sent"} ${ago(s.ts)}</span></div><div class="banner-btns"><button>Show on map</button>${S.circle && S.circle.medical && S.circle.medical[s.uid] ? `<button class="med">Emergency info</button>` : ""}</div>`;
+      : `<div class="banner-text"><strong>${esc(s.name)} ${s.type === "crash" ? "may have crashed" : "needs help"}</strong><span>${s.type === "crash" ? "Hard impact, no response" : s.relayed ? `No internet. Passed on over Bluetooth${s.relayedBy ? ` by ${esc(s.relayedBy)}'s phone` : ""}` : "SOS sent"} ${ago(s.ts)}</span></div><div class="banner-btns"><button>Show on map</button>${S.circle && S.circle.medical && S.circle.medical[s.uid] ? `<button class="med">Emergency info</button>` : ""}</div>`;
     div.querySelector("button").addEventListener("click", () => {
       if (mine) return cancelSos(sid);
       const loc = S.locations[s.uid];
@@ -1217,4 +1252,63 @@ function showMedical(uid) {
   if (m.contactNum) { call.href = `tel:${m.contactNum.replace(/[^\d+]/g, "")}`; call.textContent = `Call ${m.contact || "emergency contact"}`; call.hidden = false; }
   else call.hidden = true;
   $("dlg-medview").showModal();
+}
+
+/* ---------- Bluetooth finder (no internet needed) ---------- */
+let finderTimer = null;
+const finderPrev = {};
+$("btn-finder").addEventListener("click", openFinder);
+$("dlg-finder").addEventListener("close", () => {
+  clearInterval(finderTimer); finderTimer = null;
+  if (BG && BG.wnuFinder) BG.wnuFinder({ on: false }).catch(() => {});
+});
+
+function openFinder() {
+  $("dlg-finder").showModal();
+  if (!BG || !BG.wnuFinder) { $("finder-list").innerHTML = `<p class="empty-state">The finder works in the Android app.</p>`; return; }
+  if (store.get("ble") !== "on" || store.get("sharing") !== "on") {
+    $("finder-list").innerHTML = `<p class="empty-state">Turn on <b>Share my location</b> and <b>Bluetooth nearby network</b> in Settings first. The person you're looking for needs them on too.</p>`;
+    return;
+  }
+  BG.wnuFinder({ on: true }).catch(() => {});
+  pollFinder();
+  finderTimer = setInterval(pollFinder, 1000);
+}
+
+function closeness(rssi) {
+  if (rssi >= -60) return { label: "Very close", hint: "within a few steps", bars: 4 };
+  if (rssi >= -70) return { label: "Close", hint: "about 2 to 5 meters", bars: 3 };
+  if (rssi >= -80) return { label: "Nearby", hint: "about 5 to 15 meters", bars: 2 };
+  return { label: "Far", hint: "15 meters or more", bars: 1 };
+}
+
+async function pollFinder() {
+  let r;
+  try { r = await BG.wnuNearby(); } catch { return; }
+  const list = $("finder-list");
+  const near = (r && r.nearby) || {};
+  const ids = Object.keys(near).filter((u) => S.circle && S.circle.members && S.circle.members[u]);
+  if (!ids.length) {
+    list.innerHTML = `<p class="empty-state">${r && r.listening ? "Listening… No family phone in Bluetooth range yet. Walk around slowly." : "Bluetooth isn't listening. Check that Bluetooth is on."}</p>`;
+    return;
+  }
+  ids.sort((a, b) => near[b].rssi - near[a].rssi);
+  list.innerHTML = ids.map((u) => {
+    const m = S.circle.members[u];
+    const n = near[u];
+    const c = closeness(n.rssi);
+    const prev = finderPrev[u];
+    let trend = "";
+    if (prev && Date.now() - prev.t > 2500) {
+      if (n.rssi > prev.rssi + 3) trend = "Warmer: you're getting closer";
+      else if (n.rssi < prev.rssi - 3) trend = "Colder: you're moving away";
+      finderPrev[u] = { rssi: n.rssi, t: Date.now() };
+    } else if (!prev) finderPrev[u] = { rssi: n.rssi, t: Date.now() };
+    const bars = [1, 2, 3, 4].map((i) => `<span class="${i <= c.bars ? "on" : ""}"></span>`).join("");
+    return `<div class="finder-row">
+      <span class="avatar" style="background:${esc(m.color || PALETTE[0])}">${esc(initials(m.name))}</span>
+      <span class="grow"><b>${esc(m.name)}</b><br><span class="muted">${c.label}, ${c.hint}${n.ago > 8000 ? " (signal lost)" : ""}</span>${trend ? `<br><span class="trend">${trend}</span>` : ""}</span>
+      <span class="bars" role="img" aria-label="${c.label}">${bars}</span>
+    </div>`;
+  }).join("");
 }
