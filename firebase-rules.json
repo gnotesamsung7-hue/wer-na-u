@@ -53,7 +53,7 @@
           "ts"
         ],
         "$sid": {
-          ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists() && (!data.exists() || data.child('uid').val() === auth.uid)"
+          ".write": "auth != null && root.child('circles').child($cid).child('members').child(auth.uid).exists() && ($sid.beginsWith('ble_') || !data.exists() || data.child('uid').val() === auth.uid)"
         }
       }
     },

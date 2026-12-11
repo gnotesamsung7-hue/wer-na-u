@@ -2,3 +2,7 @@ node_modules/
 android/
 www/vendor/
 functions/node_modules/
+*.jks
+*.keystore
+.env
+secrets*

@@ -11,14 +11,19 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 20
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -36,14 +41,19 @@ jobs:
           node scripts/patch-android.js
           npx cap sync android
 
-      - name: Build debug APK
+      - name: Build APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk wer-na-u.apk
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../wer-na-u.apk
+          else
+            echo "::warning::No signing key in GitHub Secrets, so this is a debug build. Installing it over an older copy may fail."
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../wer-na-u.apk
+          fi
+          rm -f app/release.jks
 
       - name: Publish to the "latest" release
         uses: softprops/action-gh-release@v2

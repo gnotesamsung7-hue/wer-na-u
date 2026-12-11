@@ -81,6 +81,52 @@ let plug = fs.readFileSync(pluginFile, 'utf8');
 const at = '            backgroundNotification = builder.build();';
 if (!plug.includes(at)) { console.error('Patch failed (notification SOS): plugin code changed.'); process.exit(1); }
 plug = plug.replace(at, '            WnuSos.addAction(getContext(), builder);\n' + at);
+// Methods the app calls for offline SOS, SMS permission and the Bluetooth finder.
+const methodsAt = '    @PluginMethod()\n    public void openSettings(';
+if (!plug.includes(methodsAt)) { console.error('Patch failed (app methods): plugin code changed.'); process.exit(1); }
+plug = plug.replace(methodsAt, `    @PluginMethod()
+    public void wnuOfflineSos(PluginCall call) {
+        Location loc = null;
+        if (call.getDouble("lat") != null && call.getDouble("lng") != null) {
+            loc = new Location("app");
+            loc.setLatitude(call.getDouble("lat"));
+            loc.setLongitude(call.getDouble("lng"));
+        }
+        JSONObject r = WnuOffline.help(getContext(), WnuEngine.config(getContext()), loc, call.getString("kind", "sos"));
+        try { call.resolve(JSObject.fromJSONObject(r)); } catch (Exception e) { call.resolve(); }
+    }
+
+    @PluginMethod()
+    public void wnuSosStop(PluginCall call) {
+        WnuOffline.stop(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod()
+    public void wnuAskSms(PluginCall call) {
+        if (!WnuOffline.canText(getContext()) && getActivity() != null) {
+            getActivity().requestPermissions(new String[] { "android.permission.SEND_SMS" }, 4712);
+        }
+        JSObject r = new JSObject();
+        r.put("granted", WnuOffline.canText(getContext()));
+        call.resolve(r);
+    }
+
+    @PluginMethod()
+    public void wnuFinder(PluginCall call) {
+        WnuBle.setFinder(getContext(), Boolean.TRUE.equals(call.getBoolean("on", false)));
+        call.resolve();
+    }
+
+    @PluginMethod()
+    public void wnuNearby(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("listening", WnuBle.listening());
+        try { r.put("nearby", JSObject.fromJSONObject(WnuBle.nearby())); } catch (Exception e) { r.put("nearby", new JSObject()); }
+        call.resolve(r);
+    }
+
+` + methodsAt);
 const addAt = '        service.addWatcher(';
 if (!plug.includes(addAt)) { console.error('Patch failed (bluetooth permission): plugin code changed.'); process.exit(1); }
 plug = plug.replace(addAt, '        WnuBle.askPermission(getActivity());\n' + addAt);

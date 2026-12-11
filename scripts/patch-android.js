@@ -18,7 +18,8 @@ const perms = [
   'android.permission.VIBRATE',
   'android.permission.WAKE_LOCK',
   'android.permission.BLUETOOTH_SCAN',
-  'android.permission.BLUETOOTH_ADVERTISE'
+  'android.permission.BLUETOOTH_ADVERTISE',
+  'android.permission.SEND_SMS'
 ];
 const missing = perms.filter((p) => !xml.includes(`"${p}"`));
 if (missing.length) {
@@ -79,4 +80,30 @@ const push = fs.existsSync('google-services.json');
 if (push) fs.copyFileSync('google-services.json', `${app}/google-services.json`);
 fs.writeFileSync('www/push-config.js', `export const PUSH_ENABLED = ${push};\n`);
 
-console.log('Android project ready. Added permissions:', missing.join(', ') || 'none', '| push:', push ? 'on' : 'off (no google-services.json)');
+// 6. Version shown in Android settings: name from www/app.js, number goes up with every build
+const gradleFile = `${app}/build.gradle`;
+let gradle = fs.readFileSync(gradleFile, 'utf8');
+const version = (fs.readFileSync('www/app.js', 'utf8').match(/const VERSION = "([^"]+)"/) || [])[1] || '1.0';
+gradle = gradle.replace(/versionCode \d+/, `versionCode ${parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10)}`)
+               .replace(/versionName "[^"]*"/, `versionName "${version}"`);
+
+// 7. Sign with the fixed release key from GitHub Secrets, so new versions install over old ones.
+//    The key itself never goes in the repo.
+const signed = !!process.env.KEYSTORE_BASE64;
+if (signed) {
+  fs.writeFileSync(`${app}/release.jks`, Buffer.from(process.env.KEYSTORE_BASE64, 'base64'));
+  gradle = gradle.replace(/buildTypes \{/, `signingConfigs {
+        release {
+            storeFile file('release.jks')
+            storePassword System.getenv('KEYSTORE_PASSWORD')
+            keyAlias System.getenv('KEY_ALIAS')
+            keyPassword System.getenv('KEY_PASSWORD')
+        }
+    }
+    buildTypes {`).replace(/release \{\s*minifyEnabled false/, `release {
+            signingConfig signingConfigs.release
+            minifyEnabled false`);
+}
+fs.writeFileSync(gradleFile, gradle);
+
+console.log('Android project ready. Added permissions:', missing.join(', ') || 'none', '| push:', push ? 'on' : 'off (no google-services.json)', '| version:', version, '| signing:', signed ? 'release key' : 'debug key (add the GitHub Secrets)');

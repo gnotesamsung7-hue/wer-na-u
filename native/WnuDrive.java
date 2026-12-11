@@ -282,6 +282,7 @@ final class WnuDrive {
             sos.put("lng", loc.getLongitude());
             sos.put("ts", WnuEngine.serverTime());
             WnuEngine.post(cfg, "sos/" + cfg.getString("cid"), sos);
+            WnuOffline.help(c, cfg, loc, "crash");
         } catch (Exception ignore) {}
         nm.notify(CRASH_NOTIFICATION_ID, build(c, "Your family has been alerted",
                 "They can see where you are. Open Wer na U? to cancel the SOS.", false));

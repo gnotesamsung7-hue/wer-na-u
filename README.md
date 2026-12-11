@@ -1,5 +1,7 @@
 # Wer na U?
 
+**How to use the app:** see [USER_GUIDE.md](USER_GUIDE.md).
+
 <p align="center"><img src="resources/playstore-icon-512.png" width="128" alt="Wer na U? app icon"></p>
 
 **Download for Android:** [wer-na-u.apk](https://github.com/gnotesamsung7-hue/wer-na-u/releases/download/latest/wer-na-u.apk) (or scan the code)
@@ -46,6 +48,9 @@ Needs the Firebase **Blaze** (pay-as-you-go) plan because it uses Cloud Function
    - Follow the login link, paste the code back, and wait for "Deploy complete". Then stop the codespace (Codespaces menu > Stop) so it doesn't use your free hours.
    Run the deploy line again only if `functions/` or `firebase-rules.json` changes.
 
+## Signing key (so updates install over the old app)
+The APK is signed with a fixed key kept in GitHub Secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Without them the build falls back to a debug key, and each new APK must be installed after removing the old one.
+
 ## What's in this version
 - Places: add Home, School, Work on the map; everyone is alerted when someone arrives or leaves (detected on the phone, no extra battery)
 - Driving reports: trips are recorded automatically; score, hard braking, rapid acceleration, speeding over 80 km/h, phone use while moving
@@ -57,6 +62,8 @@ Needs the Firebase **Blaze** (pay-as-you-go) plan because it uses Cloud Function
 - "Wer na U?" button next to each family member: asks them to check in; their phone sends a fresh location right away and opens a one-tap reply
 - Low battery alert: the family is told once when someone's phone drops to 15%
 - Emergency info (Settings): blood type, allergies, medicines, conditions and an emergency contact, shown to the family on an SOS or crash alert with a call button
+- SOS without internet: texts the emergency number by SMS, and broadcasts a Bluetooth SOS that nearby Wer na U? phones with internet pass on (family phones directly, others through the `onSosSighting` cloud function)
+- Find family nearby: Bluetooth signal-strength finder that works with no internet
 - Bluetooth nearby network (Settings): phones broadcast a rotating anonymous Bluetooth ID; family phones nearby report where they saw a member's phone, and other Wer na U? phones leave rough anonymous sightings the family can look up. Tap a family member whose location is old to search it
 - New app icon, notification icon and splash screen (`resources/`; regenerate with `resources/make-icons.py`)
 - Live family map (OpenStreetMap), with name, speed while moving, battery, and last update

@@ -5,6 +5,7 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp } = require("firebase-admin/app");
 const { getDatabase } = require("firebase-admin/database");
 const { getMessaging } = require("firebase-admin/messaging");
+const crypto = require("crypto");
 
 initializeApp();
 
@@ -87,4 +88,31 @@ exports.cleanSightings = onSchedule({ schedule: "every 24 hours", region: "asia-
     if (!keep) updates[tok.key] = null;
   });
   if (Object.keys(updates).length) await db.ref("sightings").update(updates);
+});
+
+// A phone with no internet sent an SOS over Bluetooth, and someone else's Wer na U? phone heard it.
+// Work out whose phone it was (its ID is made from its family's secret key) and raise the SOS
+// for that family. Same formula as native/WnuBle.java.
+exports.onSosSighting = onValueCreated({ ...OPTIONS, ref: "/sightings/{tok}/{sid}" }, async (event) => {
+  const s = event.data.val() || {};
+  if (!s.sos) return;
+  const tok = event.params.tok;
+  const db = getDatabase();
+  const circles = (await db.ref("circles").get()).val() || {};
+  const epoch = Math.floor(Date.now() / 900_000);
+  for (const [cid, c] of Object.entries(circles)) {
+    if (!c || !c.bleKey || !c.members) continue;
+    const key = Buffer.from(c.bleKey, "base64");
+    for (const uid of Object.keys(c.members)) {
+      for (let e = epoch - 2; e <= epoch; e++) {
+        const t = crypto.createHmac("sha256", key).update(`${uid}:${e}`).digest().subarray(0, 16).toString("hex");
+        if (t !== tok) continue;
+        await db.ref(`sos/${cid}/ble_${uid}_${tok.slice(0, 8)}`).set({
+          uid, name: c.members[uid].name || "", type: "sos", active: true, relayed: true,
+          lat: s.lat, lng: s.lng, ts: Date.now(),
+        });
+        return;
+      }
+    }
+  }
 });
